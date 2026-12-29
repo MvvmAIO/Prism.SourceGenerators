@@ -18,7 +18,7 @@
 
 ### `CanExecute`
 
-使用 **`CanExecute = nameof(SomeMethod)`**，解析为 **`Func<bool>`**、**`Func<T, bool>`** 或与参数个数匹配的 **`bool M()`** / **`bool M(T)`**。签名不匹配 → **PSG2006**（警告）。
+使用 **`CanExecute = nameof(SomeMethod)`**，解析为 **`Func<bool>`**、**`Func<T, bool>`** 或与参数个数匹配的 **`bool M()`** / **`bool M(T)`**。签名不匹配 → **PSG2006**（警告）。开发版按实际委托转换判断，无法绑定时不生成命令。同步命令应使用 `int?` 等允许空值的参数，避免 PSG1005。泛型方法及 `ref`、`out`、`in` 参数不受支持。同一个类型内的重载应使用不同的 `CommandName`，否则报告 PSG1003。
 
 ### C# 语言版本与生成形态
 
@@ -29,7 +29,7 @@
 
 ## 二、`[AsyncDelegateCommand]`：Prism 风格高级异步命令
 
-用于需要 **`EnableParallelExecution`**、**`CancelAfter`**、**`Catch`**、**`CancellationTokenSourceFactory`**、**`ObservesCanExecute`** 等与 Prism 9 文档一致的 API 表面。
+可配置 `EnableParallelExecution`、`Catch`、`CancelAfterMicroseconds` 或 `CancellationTokenSourceFactory`。开发版要求超时与令牌工厂二选一，冲突时报告 PSG1004。超时只请求取消，业务方法需要接收并使用 `CancellationToken`。Prism 8 兼容包会等待实际任务完成，取消等待不会提前释放执行权。
 
 - **Prism 9+**：使用框架程序集中的类型。
 - **Prism.Core 8.1.97**：必须安装 **`MvvmAIO.Prism.Bcl.Commands`**，否则缺少 **`AsyncDelegateCommand`** 类型 → **PSG3002**。
@@ -47,16 +47,18 @@ private bool _isValid;
 [DelegateCommand(CanExecute = nameof(CanSubmit))]
 [ObservesProperty(nameof(IsValid))]
 private void Submit() { /* ... */ }
+
+private bool CanSubmit() => IsValid;
 ```
 
-多个属性：`[ObservesProperty(nameof(A), nameof(B))]`。
+多个属性：`[ObservesProperty(nameof(A), nameof(B))]`。开发版会按属性去重，不存在的名称报告 PSG2004。
 
 ---
 
 ## 四、Prism 8 与 **PSG3002**  checklist
 
-1. 已引用 **`MvvmAIO.Prism.SourceGenerators`**（带来 **`MvvmAIO.Prism.Core`** 特性）。  
-2. 若使用 **异步命令** 且 Prism 为 **8.x**：已安装 **`MvvmAIO.Prism.Bcl.Commands`**。  
+1. 已引用 **`MvvmAIO.Prism.SourceGenerators`**（带来 **`MvvmAIO.Prism.Core`** 特性）。
+2. 若使用 **异步命令** 且 Prism 为 **8.x**：已安装 **`MvvmAIO.Prism.Bcl.Commands`**。
 3. 仍报 **PSG3002**：检查是否错误地移除了 BCL 包、或包版本与 **`Prism.Core`** 不兼容。
 
 ---

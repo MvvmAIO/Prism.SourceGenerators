@@ -22,9 +22,9 @@ Avalonia 示例应用已迁至独立仓库 **[Prism.SourceGenerators.Samples](ht
 
 主包 **`MvvmAIO.Prism.SourceGenerators`** 大致包含：
 
-- **`build/MvvmAIO.Prism.SourceGenerators.targets`** — 选择分析器路径、注入 **`MvvmAIO.Prism.Core`** 引用。  
-- **`build/MvvmAIO.Prism.SourceGenerators.props`** — 包导入标记等。  
-- **`analyzers/dotnet/roslyn4.0/cs/Prism.SourceGenerators.dll`**（以及 **roslyn4.3**、**roslyn4.12**、**roslyn5.0**）— 四套与编译器版本匹配的二进制。  
+- **`build/MvvmAIO.Prism.SourceGenerators.targets`** — 协调包和本地引用。
+- **`build/MvvmAIO.Prism.SourceGenerators.props`** — 包导入标记等。
+- **`analyzers/dotnet/roslyn4.0/cs/Prism.SourceGenerators.dll`**（以及 **roslyn4.3**、**roslyn4.12**、**roslyn5.0**）— 四套与编译器版本匹配的二进制。
 - **`lib/netstandard2.0/MvvmAIO.Prism.Core.dll`** — 特性程序集。
 
 **不包含** Prism 8 的 **`AsyncDelegateCommand`** 实现 — 见独立包 **`MvvmAIO.Prism.Bcl.Commands`**（CHANGELOG **0.2.0** 起的设计）。
@@ -33,15 +33,7 @@ Avalonia 示例应用已迁至独立仓库 **[Prism.SourceGenerators.Samples](ht
 
 ## 三、MSBuild 如何选择 `roslyn4.0` / `4.3` / `4.12` / `5.0`
 
-逻辑在 **`MvvmAIO.Prism.SourceGenerators.targets`** 中（简化理解）：
-
-1. 读取 **`$(CscToolPath)$(CscToolExe)`** 的文件版本（若文件不存在则走回退）。  
-2. 解析 **Major / Minor**：  
-   - **Major == 4** 且 **Minor ≤ 0** → **`roslyn4.0`**  
-   - **Major == 4** 且 **Minor ≤ 3** → **`roslyn4.3`**  
-   - **Major == 4** 且更高 Minor → **`roslyn4.12`**  
-   - **Major ≥ 5** → **`roslyn5.0`**  
-3. 若仍无法决定 → 默认 **`roslyn4.12`**（与设计时 **MSB4086** 等防御性回退有关，见 CHANGELOG）。
+SDK 根据编译器兼容性选择一份 `roslyn4.0`、`roslyn4.3`、`roslyn4.12` 或 `roslyn5.0` 分析器。导入开关关闭、存在本地分析器项目或仅间接依赖时，targets 只移除本包的分析器。Core 作为运行时依赖传递，显式 Core 引用优先。
 
 最终 **`Analyzer`** 项指向：
 
@@ -67,7 +59,7 @@ Avalonia 示例应用已迁至独立仓库 **[Prism.SourceGenerators.Samples](ht
 
 **`_MvvmAIO_AddMvvmPrismCoreReference`** 目标在 **`ResolveAssemblyReferences`** 之前运行：
 
-- 若 **`ReferencePath`** 中**已有** **`MvvmAIO.Prism.Core`**，则**不再**添加。  
+- 若 **`ReferencePath`** 中**已有** **`MvvmAIO.Prism.Core`**，则**不再**添加。
 - 否则从包内 **`lib/netstandard2.0`**（或从仓库相对路径的开发布局）添加 **`Reference`**。
 
 因此：你仍可手动引用 **`MvvmAIO.Prism.Core`** 以覆盖版本或做拆分引用；手动引用时自动注入会跳过。
@@ -93,7 +85,7 @@ Avalonia 示例应用已迁至独立仓库 **[Prism.SourceGenerators.Samples](ht
 
 仓库根 **`Directory.Build.props`** 集中维护：
 
-- **`PolyfillVersion`** — 全仓库 **Polyfill** 包版本（生成器与 **Core** 等一致）。  
+- **`PolyfillVersion`** — 全仓库 **Polyfill** 包版本（生成器与 **Core** 等一致）。
 - **`PrismSourceGeneratorsTestsRoslynVersion`** — **单元测试 / 集成测试** 工程中 **`Microsoft.CodeAnalysis.*`** 的宿主版本，**必须与** 测试项目 **`ProjectReference`** 所指向的 **`Prism.SourceGenerators.Roslyn*`** 变体一致（当前默认 **4.12.0**，对应 **`Roslyn4120`**）。
 
 **`Prism.SourceGenerators.Tests.Roslyn5000`** 对 **Roslyn5000** 做冒烟测试（工程内覆盖 `PrismSourceGeneratorsTestsRoslynVersion` 为 **5.0.0**），含 **`[ObservableProperty]`** 与 **`[DelegateCommand]`**（含 **`Task<TResult>`** execute）路径；完整快照与回归仍在 **`Prism.SourceGenerators.Tests`**（**4.12.0** / **Roslyn4120**）。
@@ -106,8 +98,8 @@ Avalonia 示例应用已迁至独立仓库 **[Prism.SourceGenerators.Samples](ht
 
 **`.github/dependabot.yml`** 中 NuGet 更新已 **ignore** 以下包（防止与上述策略冲突）：
 
-- **`Prism.Core`**  
-- **`Microsoft.CodeAnalysis.CSharp`**、**`Microsoft.CodeAnalysis.CSharp.Workspaces`**、**`Microsoft.CodeAnalysis.Analyzers`**  
+- **`Prism.Core`**
+- **`Microsoft.CodeAnalysis.CSharp`**、**`Microsoft.CodeAnalysis.CSharp.Workspaces`**、**`Microsoft.CodeAnalysis.Analyzers`**
 - **`Microsoft.Bcl.AsyncInterfaces`**
 
 其余依赖（如 **xUnit**、**Verify**、**GitHub Actions** 等）仍可按周由 Dependabot 提议升级；若需把更多包改为手动管理，在同一 **`ignore:`** 下追加 **`dependency-name`** 即可。
@@ -116,5 +108,5 @@ Avalonia 示例应用已迁至独立仓库 **[Prism.SourceGenerators.Samples](ht
 
 ## 七、延伸阅读
 
-- 变更与破坏性调整：**[CHANGELOG](https://github.com/MvvmAIO/Prism.SourceGenerators/blob/master/CHANGELOG.md)**  
-- 命令行打包与发布：**[构建、示例与 Wiki 维护](Build-and-samples)**  
+- 变更与破坏性调整：**[CHANGELOG](https://github.com/MvvmAIO/Prism.SourceGenerators/blob/master/CHANGELOG.md)**
+- 命令行打包与发布：**[构建、示例与 Wiki 维护](Build-and-samples)**

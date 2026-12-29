@@ -35,13 +35,14 @@ body:
     id: area
     attributes:
       label: Primary area
+      description: For sample-only requests, use [Prism.SourceGenerators.Samples](https://github.com/MvvmAIO/Prism.SourceGenerators.Samples/issues). Keep generator reproductions and repository test requests here.
       options:
         - ObservableProperty / Notify attributes
         - DelegateCommand / AsyncDelegateCommand
         - BindableBase / INotifyPropertyChanging
         - Diagnostics (PSGxxxx)
         - NuGet / MSBuild / multi-Roslyn packaging
-        - Samples / tests / CI
+        - Generator reproductions / tests / CI
         - Wiki / README only
         - Other
     validations:

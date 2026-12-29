@@ -13,7 +13,7 @@
 | **PSG0003** | **`[ObservableProperty]`** 用在属性上时，该属性必须是 **`partial`** | 同上 |
 | **PSG0004** | **`[BindableBase]`** 标注的类型必须是 **`partial class`** | 同上 |
 
-**PSG0001–PSG0004** 均提供 IDE **代码修复**，可批量应用。
+**PSG0001–PSG0005、PSG0007–PSG0009** 均提供 IDE **代码修复**，可批量应用。
 
 ---
 
@@ -21,7 +21,7 @@
 
 | ID | 含义 | 建议处理 |
 |----|------|----------|
-| **PSG1001** | 不符合 **`[DelegateCommand]`** 的 execute 约定 | 检查返回类型（**`Task<TResult>`** 不支持）、**`CancellationToken`** 与 **`ValueTask`** 的组合等 |
+| **PSG1001** | 不符合 **`[DelegateCommand]`** 的 execute 约定 | 无令牌时支持 `Task<TResult>`。带 `CancellationToken` 时异步返回类型须为 `Task` |
 | **PSG1002** | 不符合 **`[AsyncDelegateCommand]`** 的约定 | 对照 README 中异步方法示例 |
 
 ---
@@ -49,14 +49,41 @@
 
 ## 五、排错流程（建议顺序）
 
-1. 先看是否为 **`partial`** 缺失（**PSG0001–0004**）→ 一键修复。  
-2. 异步命令 + Prism 8 → 查是否缺 **`MvvmAIO.Prism.Bcl.Commands`**（**PSG3002**）。  
-3. **`nameof` 引用**错误 → **PSG2003–2005、2001–2004**。  
-4. **`CanExecute` / `Catch` 签名** → **PSG2002、PSG2006、PSG1001–1002**。  
+1. 先看是否为 **`partial`** 缺失（**PSG0001–0004**）→ 一键修复。
+2. 异步命令 + Prism 8 → 查是否缺 **`MvvmAIO.Prism.Bcl.Commands`**（**PSG3002**）。
+3. **`nameof` 引用**错误 → **PSG2003–2005、2001–2004**。
+4. **`CanExecute` / `Catch` 签名** → **PSG2002、PSG2006、PSG1001–1002**。
 
 ---
 
 ## 六、权威对照表
 
-英文对照与 README 内嵌的完整段落见：  
+英文对照与 README 内嵌的完整段落见：
 [README — Diagnostics](https://github.com/MvvmAIO/Prism.SourceGenerators/blob/master/README.md#diagnostics)
+
+## 新增诊断（未发布）
+
+| ID | 级别 | 说明 |
+|----|----|----|
+| PSG0009 | Error | 外层类型必须为 partial |
+| PSG1003 | Error | 命令名无效或冲突 |
+| PSG1004 | Error | 超时或取消设置无效 |
+| PSG1005 | Error | 同步命令参数不能用非可空值类型 |
+| PSG1006 | Warning | 同步命令的无约束泛型参数可能是非可空值类型 |
+| PSG4003 | Error | 不支持具名 Scoped 注册 |
+| PSG4004 | Error | 导航和对话视图共用键冲突，或窗口键冲突 |
+| PSG4005 | Error | 注册类型未封闭或不可访问 |
+| PSG4006 | Error | 对话框模型或窗口不满足 Prism 约束 |
+| PSG4007 | Error | 缺少 Prism 注册 API |
+| PSG4008 | Error | 缺少必填的 ViewModelType |
+| PSG5002 | Error | 属性声明或语言版本不受支持 |
+| PSG5003 | Warning | 验证要求公开 getter |
+| PSG5004 | Error | 通知或验证成员不兼容 |
+| PSG5005 | Error | 属性名无效或冲突 |
+| PSG5006 | Warning | 依赖属性名无效 |
+| PSG5007 | Warning | 特性无法转发 |
+| PSG7009 | Error | 缺少 Prism 导航 API |
+| PSG7010 | Error | 导航目标路径无效 |
+| PSG7011 | Warning | 参数绑定不可见、被遮蔽或不可写 |
+| PSG7106 | Error | 缺少 Prism 对话框 API |
+| PSG7107 | Error | Prism 8 对话框的 Title 不兼容 |

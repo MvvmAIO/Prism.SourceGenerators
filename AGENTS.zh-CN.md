@@ -4,7 +4,7 @@
 
 ## 要点
 
-1. **构建与 CI**：`dotnet run --project build/_build.csproj -- --target Ci --configuration Release`（或 `dotnet build` / `dotnet test`）。
+1. **构建与 CI**：`dotnet run --project build/_build.csproj -- --target Ci --configuration Release`（或 `dotnet build Prism.SourceGenerators.slnx` / `dotnet test Prism.SourceGenerators.slnx`）。
 2. **解决方案**：使用根目录 **`.slnx`**，勿默认新建 `.sln`。
 3. **临时文件**：实验与一次性项目放在 **`.Temp/`**（已 gitignore，勿提交）。
 4. **GitHub 流程**：先 Issue → 分支 PR → squash merge 到 `master`；PR 正文链接 Issue（`Fixes #NN`）。

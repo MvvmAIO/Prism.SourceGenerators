@@ -28,15 +28,23 @@
 
 ## 4. `Task<TResult>` 能做异步 execute 的返回类型吗？
 
-**不能**（在 **`[DelegateCommand]`** 这条路径上）。请改为无泛型 **`Task`**，或在允许的组合下使用 **`ValueTask<TResult>`**，或改用 **`[AsyncDelegateCommand]`** 并符合其签名要求。
+可以。`[DelegateCommand]` 和 `[AsyncDelegateCommand]` 都可以等待 `Task<TResult>`，结果不会作为命令返回值公开。
+
+| 返回类型 | 无令牌参数 | 有末尾 `CancellationToken` |
+|---|---|---|
+| `Task` | 支持 | 支持 |
+| `Task<TResult>` | 支持 | PSG1001 或 PSG1002 |
+| `ValueTask`、`ValueTask<TResult>` | 支持 | PSG1001 或 PSG1002 |
+
 
 ---
 
 ## 5. 为什么设计时或 CI 里选到了意外的 Roslyn 分析器目录？
 
-targets 根据 **`csc.exe` 的文件版本** 映射到 **`roslyn4.0` / `4.3` / `4.12` / `5.0`**。当 **`CscToolPath`** 在设计时不可用或版本解析失败时，会回退到默认 **`roslyn4.12`**（见 CHANGELOG 中 **MSB4086** 相关修复说明）。
+当前开发版由 SDK 根据编译器兼容性选择包中的分析器。可通过 MSBuild 二进制日志查看 `CoreCompile` 前的 `Analyzer` 项和实际使用的编译器路径。
 
-**处理：** 确保使用受支持的 SDK/IDE；若通过特殊宿主编译，检查 **`CscToolPath`** 是否正常。
+同时使用本地生成器项目引用时，包内分析器会被移除。手工禁用包内分析器可设置 `MvvmAIOPrismSourceGeneratorsImportAnalyzers=false`。该开关保留运行时需要的 Core。
+
 
 ---
 
@@ -44,15 +52,16 @@ targets 根据 **`csc.exe` 的文件版本** 映射到 **`roslyn4.0` / `4.3` / `
 
 检查：
 
-- 方法是否命名为 **`Save`** 或 **`SaveAsync`** 且已标 **`[DelegateCommand]`** / **`[AsyncDelegateCommand]`**，从而生成 **`SaveCommand`**；或直接使用已有命令属性名。  
-- 若使用了 **`CommandName = "..."`**，引用的必须是该显式名。  
+- 方法是否命名为 **`Save`** 或 **`SaveAsync`** 且已标 **`[DelegateCommand]`** / **`[AsyncDelegateCommand]`**，从而生成 **`SaveCommand`**；或直接使用已有命令属性名。
+- 若使用了 **`CommandName = "..."`**，引用的必须是该显式名。
 - **`nameof`** 是否拼写错误、目标是否为 **`static`** 且不可见等。
 
 ---
 
 ## 7. 特性参数里的类型在生成文件里报错找不到？
 
-属性转发时，参数表达式 **原样** 进入生成文件。请使用 **完全限定类型名**，或仅用 **`nameof` / `typeof` / 字面量**。
+开发版按语义重建字段向属性转发的参数。检查特性的 `AttributeUsage` 是否允许用于属性，构造参数、命名参数、类型和常量是否可解析，以及是否重复声明了不可重复的特性。无法转发时请检查 PSG5007。分部属性上直接声明的特性会由编译器合并。
+
 
 ---
 
