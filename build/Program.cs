@@ -28,7 +28,19 @@ sealed class Build : NukeBuild
     AbsolutePath BclCommandsProject => Root / "Prism.Bcl.Commands" / "Prism.Bcl.Commands.csproj";
     AbsolutePath TestResultsDirectory => Root / "TestResults";
 
-    public static int Main() => Execute<Build>(x => x.Ci);
+    public static int Main()
+    {
+        int result = Execute<Build>(x => x.Ci);
+        // NUKE writes the tracked schema with platform-specific newlines.
+        string schema = Path.Combine(RootDirectory, ".nuke", "build.schema.json");
+        if (OperatingSystem.IsWindows() && File.Exists(schema))
+        {
+            string text = File.ReadAllText(schema);
+            if (text.Contains("\r\n", StringComparison.Ordinal))
+                File.WriteAllText(schema, text.ReplaceLineEndings("\n"));
+        }
+        return result;
+    }
 
     Target Clean => _ => _
         .Executes(() =>
@@ -57,6 +69,7 @@ sealed class Build : NukeBuild
                 .SetProjectFile(SolutionFile)
                 .SetConfiguration(Configuration)
                 .EnableNoRestore()
+                .When(_ => !string.IsNullOrWhiteSpace(Version), settings => settings.SetProperty("Version", Version!))
                 .SetProperty("TreatWarningsAsErrors", "true"));
         });
 
@@ -89,7 +102,7 @@ sealed class Build : NukeBuild
         });
 
     Target Pack => _ => _
-        .DependsOn(Compile)
+        .DependsOn(Test)
         .Executes(() =>
         {
             DotNetPack(s =>

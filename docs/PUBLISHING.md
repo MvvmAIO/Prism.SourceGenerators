@@ -15,6 +15,8 @@ NuGet 包发布与版本管理。工程约束见 [`../AGENTS.md`](../AGENTS.md)�
 dotnet run --project build/_build.csproj -- --target Pack --configuration Release --version <VER>
 ```
 
+`Pack` 在打包前强制运行同一工作树的测试。发布工作流对同一个检出版本先运行 `Ci`，覆盖没有该依赖的历史标签。指定 `--version` 时将该值同时传给编译与打包。检查两个包的 nuspec、全部 DLL 的 ProductVersion、提交来源以及 SHA-256。相同版本号不足以区分本地修改和 NuGet 上的发布产物。
+
 产物位于 `Prism.SourceGenerators.Package/bin/Release/` 与 `Prism.Bcl.Commands/bin/Release/`。
 
 ## 发布前检查
@@ -22,7 +24,7 @@ dotnet run --project build/_build.csproj -- --target Pack --configuration Releas
 发版前核对：
 
 - [ ] `CHANGELOG.md` `[Unreleased]` 已整理
-- [ ] `Prism.SourceGenerators.Package` 与 `Prism.Bcl.Commands` 的 `<Version>` 一致（若同期发版）
+- [ ] `Directory.Build.props` 内 `PrismGeneratorPackageVersion` 与 `Prism.Bcl.Commands` 的 `<Version>` 一致（若同期发版）
 - [ ] README 安装示例版本号
 - [ ] **Prism.SourceGenerators.Docs** getting-started 版本号
 - [ ] `AnalyzerReleases.Shipped.md` 已合并 Unshipped 条目

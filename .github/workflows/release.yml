@@ -54,6 +54,13 @@ jobs:
             8.0.x
             10.0.x
 
+      # Existing tags can contain an older Pack target without a Test dependency.
+      - name: Verify the checked-out release commit
+        env:
+          VERSION: ${{ steps.source.outputs.version }}
+        run: |
+          dotnet run --project build/_build.csproj -- --target Ci --configuration Release --version "$VERSION"
+
       - name: Pack release packages
         env:
           VERSION: ${{ steps.source.outputs.version }}

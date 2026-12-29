@@ -82,9 +82,42 @@ jobs:
           echo "- \`ci-log\` (full Nuke/CLI output)"
         } >> "$GITHUB_STEP_SUMMARY"
 
+  compatibility:
+    runs-on: windows-latest
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
+    - uses: actions/setup-dotnet@v6
+      with:
+        dotnet-version: |
+          8.0.x
+          9.0.x
+          10.0.x
+    - name: Run compiler and Prism consumers
+      shell: pwsh
+      run: |
+        ./tests/RoslynHosts/Test.ps1
+        ./tests/BclCommands/Test.ps1
+        ./tests/BclCommandConsumer/Test.ps1
+        ./tests/PrismContracts/verify.ps1
+    - name: Test package delivery from a fresh local feed
+      shell: pwsh
+      run: |
+        $feed = Join-Path $env:RUNNER_TEMP feed
+        $work = Join-Path $env:RUNNER_TEMP consumption
+        $version = '0.0.0-ci'
+        dotnet pack Prism.SourceGenerators.Package -c Release -o $feed -p:Version=$version
+        if ($LASTEXITCODE) { throw 'Analyzer pack failed' }
+        dotnet pack Prism.Bcl.Commands -c Release -o $feed -p:Version=$version
+        if ($LASTEXITCODE) { throw 'Bcl pack failed' }
+        ./tests/PackageConsumption/CheckAssets.ps1 -Feed $feed -Version $version
+        ./tests/PackageConsumption/Test.ps1 -Feed $feed -Version $version -Work $work
+        ./tests/PackageConsumption/BuildMatrix.ps1 -Work $work -Version $version
+
   # Publish the last successful master run only. No PR build receives write access.
   badge:
-    needs: build
+    needs: [build, compatibility]
     if: success() && github.event_name == 'push' && github.ref == 'refs/heads/master'
     permissions:
       contents: write
