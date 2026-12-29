@@ -19,8 +19,7 @@ internal static class GeneratorTestHarness
         Prism9Only,
     }
 
-    internal static string BuildHarnessDocument(
-        string userSource,
+    internal static string BuildStubs(
         bool hasAsyncDelegateCommand = true,
         HarnessRegionsApi regionsApi = HarnessRegionsApi.Both)
     {
@@ -28,7 +27,10 @@ internal static class GeneratorTestHarness
             ? """
                 public class AsyncDelegateCommand
                 {
+                    public void RaiseCanExecuteChanged() { }
                     public AsyncDelegateCommand(Func<Task> execute) { }
+                    public AsyncDelegateCommand(Func<CancellationToken, Task> execute) { }
+                    public AsyncDelegateCommand(Func<CancellationToken, Task> execute, Func<bool> canExecute) { }
                     public AsyncDelegateCommand(Func<Task> execute, Func<bool> canExecute) { }
                     public AsyncDelegateCommand EnableParallelExecution() => this;
                     public AsyncDelegateCommand CancelAfter(TimeSpan timeout) => this;
@@ -40,7 +42,10 @@ internal static class GeneratorTestHarness
 
                 public class AsyncDelegateCommand<T>
                 {
+                    public void RaiseCanExecuteChanged() { }
                     public AsyncDelegateCommand(Func<T, Task> execute) { }
+                    public AsyncDelegateCommand(Func<T, CancellationToken, Task> execute) { }
+                    public AsyncDelegateCommand(Func<T, CancellationToken, Task> execute, Func<T, bool> canExecute) { }
                     public AsyncDelegateCommand(Func<T, Task> execute, Func<T, bool> canExecute) { }
                     public AsyncDelegateCommand<T> EnableParallelExecution() => this;
                     public AsyncDelegateCommand<T> CancelAfter(TimeSpan timeout) => this;
@@ -131,6 +136,7 @@ internal static class GeneratorTestHarness
             {
                 public class DelegateCommand
                 {
+                    public void RaiseCanExecuteChanged() { }
                     public DelegateCommand(Action execute) { }
                     public DelegateCommand(Action execute, Func<bool> canExecute) { }
                     public DelegateCommand ObservesProperty<T>(Func<T> propertyExpression) => this;
@@ -138,6 +144,7 @@ internal static class GeneratorTestHarness
 
                 public class DelegateCommand<T>
                 {
+                    public void RaiseCanExecuteChanged() { }
                     public DelegateCommand(Action<T> execute) { }
                     public DelegateCommand(Action<T> execute, Func<T, bool> canExecute) { }
                     public DelegateCommand<T> ObservesProperty<TProperty>(Func<TProperty> propertyExpression) => this;
@@ -207,7 +214,22 @@ internal static class GeneratorTestHarness
                 }
             }
 
-            {{userSource}}
+            namespace Prism.Services.Dialogs
+            {
+                public interface IDialogWindow { }
+            }
+
+            namespace Prism.Ioc
+            {
+                public static class RegistrationExtensions
+                {
+                    public static void RegisterForNavigation<TView, TViewModel>(this IContainerRegistry registry, string name) { }
+                    public static void RegisterDialog<TView, TViewModel>(this IContainerRegistry registry, string name)
+                        where TViewModel : Prism.Services.Dialogs.IDialogAware { }
+                    public static void RegisterDialogWindow<TWindow>(this IContainerRegistry registry, string? name = null)
+                        where TWindow : Prism.Services.Dialogs.IDialogWindow { }
+                }
+            }
             """;
     }
 
@@ -217,13 +239,14 @@ internal static class GeneratorTestHarness
         bool hasAsyncDelegateCommand = true,
         HarnessRegionsApi regionsApi = HarnessRegionsApi.Both)
     {
-        string source = BuildHarnessDocument(userSource, hasAsyncDelegateCommand, regionsApi);
+        string stubs = BuildStubs(hasAsyncDelegateCommand, regionsApi);
+        string source = "#nullable enable\nusing System; using System.Threading; using System.Threading.Tasks; using Prism.SourceGenerators;\n" + userSource;
         CSharpParseOptions parseOptions = CSharpParseOptions.Default.WithLanguageVersion(languageVersion);
         SyntaxTree syntaxTree = CSharpSyntaxTree.ParseText(source, parseOptions);
 
         CSharpCompilation compilation = CSharpCompilation.Create(
             assemblyName: "GeneratorTests",
-            syntaxTrees: new[] { syntaxTree },
+            syntaxTrees: new[] { syntaxTree, CSharpSyntaxTree.ParseText(stubs, parseOptions, "PrismStubs.cs") },
             references: GetMetadataReferences(),
             options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
 
@@ -234,7 +257,8 @@ internal static class GeneratorTestHarness
         string userSource,
         LanguageVersion languageVersion = LanguageVersion.Preview,
         bool hasAsyncDelegateCommand = true,
-        HarnessRegionsApi regionsApi = HarnessRegionsApi.Both)
+        HarnessRegionsApi regionsApi = HarnessRegionsApi.Both,
+        string[]? expectedCompilerErrors = null)
     {
         (CSharpCompilation compilation, _) =
             CreateHarnessCompilation(userSource, languageVersion, hasAsyncDelegateCommand, regionsApi);
@@ -259,7 +283,7 @@ internal static class GeneratorTestHarness
             generators: generators.Select(g => g.AsSourceGenerator()),
             parseOptions: parseOptions);
 
-        driver = driver.RunGeneratorsAndUpdateCompilation(compilation, out Compilation outputCompilation, out ImmutableArray<Diagnostic> driverDiagnostics);
+        driver = driver.RunGeneratorsAndUpdateCompilation(compilation, out Compilation outputCompilation, out _);
 
         ImmutableArray<Diagnostic> compilationErrors = outputCompilation
             .GetDiagnostics()
@@ -275,8 +299,11 @@ internal static class GeneratorTestHarness
             }
         }
 
-        ImmutableArray<Diagnostic> generatorDiagnostics = runResult.Diagnostics
-            .AddRange(runResult.Results.SelectMany(static r => r.Diagnostics));
+        string[] expected = expectedCompilerErrors ?? Array.Empty<string>();
+        Xunit.Assert.True(
+            compilationErrors.Select(d => d.Id).Order().SequenceEqual(expected.Order()),
+            $"Expected compiler errors [{string.Join(", ", expected)}] but got:\n" +
+            string.Join(Environment.NewLine, compilationErrors));
 
         var generatedSources = runResult.Results
             .SelectMany(static result => result.GeneratedSources)
@@ -286,7 +313,7 @@ internal static class GeneratorTestHarness
 
         return new GeneratorRunOutput(
             generatedSources,
-            generatorDiagnostics.AddRange(driverDiagnostics).AddRange(compilationErrors));
+            runResult.Diagnostics.AddRange(compilationErrors));
     }
 
     public static string ToSnapshot(GeneratorRunOutput output)
@@ -294,7 +321,6 @@ internal static class GeneratorTestHarness
         StringBuilder sb = new();
 
         ImmutableArray<Diagnostic> diagnostics = output.Diagnostics
-            .Where(static d => d.Id.StartsWith("PSG", StringComparison.Ordinal))
             .OrderBy(static d => d.Id, StringComparer.Ordinal)
             .ThenBy(static d => d.GetMessage(), StringComparer.Ordinal)
             .ToImmutableArray();
@@ -335,6 +361,8 @@ internal static class GeneratorTestHarness
 
         IEnumerable<MetadataReference> platform = trustedPlatformAssemblies
             .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
+            .Where(static path => Path.GetDirectoryName(path) == Path.GetDirectoryName(typeof(object).Assembly.Location))
+            .Append(typeof(global::Prism.Ioc.IContainerRegistry).Assembly.Location)
             .Select(static path => MetadataReference.CreateFromFile(path));
 
         string mvvmCore = Path.Combine(AppContext.BaseDirectory, "MvvmAIO.Prism.Core.dll");
