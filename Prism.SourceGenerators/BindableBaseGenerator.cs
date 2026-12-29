@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Prism.SourceGenerators.Diagnostics;
 using Prism.SourceGenerators.Extensions;
@@ -27,7 +28,7 @@ public sealed class BindableBaseGenerator : IIncrementalGenerator
             context.SyntaxProvider
                 .ForAttributeWithMetadataName(
                     BindableBaseMetadataExtractor.BindableBaseAttributeMetadataName,
-                    static (node, _) => node is ClassDeclarationSyntax,
+                    static (node, _) => node is ClassDeclarationSyntax || node.IsKind(SyntaxKind.RecordDeclaration),
                     static (ctx, token) => BindableBaseMetadataExtractor.ExtractGenerationInfo(ctx, token));
 
         // Report diagnostics
@@ -48,7 +49,7 @@ public sealed class BindableBaseGenerator : IIncrementalGenerator
                 .Select(static (item, _) => item.Value!),
             static (context, info) =>
             {
-                CompilationUnitSyntax compilationUnit = BindableBaseSyntax.CreateCompilationUnit(info.Hierarchy);
+                CompilationUnitSyntax compilationUnit = BindableBaseSyntax.CreateCompilationUnit(info);
                 context.AddSource($"{info.Hierarchy.FilenameHint}.BindableBase.g.cs", compilationUnit);
             });
     }

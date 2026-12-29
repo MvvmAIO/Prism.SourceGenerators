@@ -14,19 +14,23 @@ namespace Prism.SourceGenerators;
 /// </summary>
 internal static class BindableValidatorSyntax
 {
-    private static readonly Lazy<ImmutableArray<MemberDeclarationSyntax>> InlineFullMembersLazy = new(ParseInlineFullMembers);
-    private static readonly Lazy<ImmutableArray<MemberDeclarationSyntax>> InlineValidationOnlyMembersLazy = new(ParseInlineValidationOnlyMembers);
+    private static readonly Lazy<ImmutableArray<MemberDeclarationSyntax>> Notifications = new(() => ParseNotificationMembers("?"));
+    private static readonly Lazy<ImmutableArray<MemberDeclarationSyntax>> LegacyNotifications = new(() => ParseNotificationMembers(""));
+    private static readonly Lazy<ImmutableArray<MemberDeclarationSyntax>> Validation = new(() => ParseValidationMembers("?"));
+    private static readonly Lazy<ImmutableArray<MemberDeclarationSyntax>> LegacyValidation = new(() => ParseValidationMembers(""));
 
     public static CompilationUnitSyntax CreateCompilationUnit(BindableValidatorGenerationInfo info)
     {
+        var notifications = info.Hierarchy.SupportsCSharp8 ? Notifications : LegacyNotifications;
+        var validation = info.Hierarchy.SupportsCSharp8 ? Validation : LegacyValidation;
         return info.EmitMode switch
         {
             BindableValidatorEmitMode.InheritBindableValidator => CreateInherit(info.Hierarchy),
             BindableValidatorEmitMode.InlineFull => info.Hierarchy.GetCompilationUnit(
-                InlineFullMembersLazy.Value,
+                BindableBaseSyntax.SelectMembers(notifications.Value, info.Changed).AddRange(validation.Value),
                 CreateInterfaceBaseList(inpc: true, indei: true)),
             BindableValidatorEmitMode.InlineValidationOnly => info.Hierarchy.GetCompilationUnit(
-                InlineValidationOnlyMembersLazy.Value,
+                validation.Value,
                 CreateInterfaceBaseList(inpc: false, indei: true)),
             _ => throw new ArgumentOutOfRangeException(nameof(info)),
         };
@@ -65,27 +69,13 @@ internal static class BindableValidatorSyntax
         throw new ArgumentException("At least one interface must be requested.");
     }
 
-    private static ImmutableArray<MemberDeclarationSyntax> ParseInlineFullMembers() =>
+    private static ImmutableArray<MemberDeclarationSyntax> ParseNotificationMembers(string nullable) =>
         ParseMembersFromClassBody(
-            """
-            private readonly global::System.Collections.Generic.Dictionary<string, global::System.Collections.Generic.List<global::System.ComponentModel.DataAnnotations.ValidationResult>> __psg_errors = new();
-
-            private int __psg_totalErrors;
-
-            private global::System.ComponentModel.DataAnnotations.ValidationContext? __psg_vctx;
-
-            private global::System.ComponentModel.DataAnnotations.ValidationContext __psg_ValidationContext =>
-                __psg_vctx ??= new global::System.ComponentModel.DataAnnotations.ValidationContext(this);
-
+            $$"""
             /// <inheritdoc cref="global::System.ComponentModel.INotifyPropertyChanged.PropertyChanged"/>
-            public event global::System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
+            public event global::System.ComponentModel.PropertyChangedEventHandler{{nullable}} PropertyChanged;
 
-            /// <inheritdoc cref="global::System.ComponentModel.INotifyDataErrorInfo.ErrorsChanged"/>
-            public event global::System.EventHandler<global::System.ComponentModel.DataErrorsChangedEventArgs>? ErrorsChanged;
-
-            public bool HasErrors => __psg_totalErrors > 0;
-
-            protected bool SetProperty<T>(ref T storage, T value, [global::System.Runtime.CompilerServices.CallerMemberName] string? propertyName = null)
+            protected bool SetProperty<T>(ref T storage, T value, [global::System.Runtime.CompilerServices.CallerMemberName] string{{nullable}} propertyName = null)
             {
                 if (global::System.Collections.Generic.EqualityComparer<T>.Default.Equals(storage, value))
                 {
@@ -97,7 +87,7 @@ internal static class BindableValidatorSyntax
                 return true;
             }
 
-            protected bool SetProperty<T>(ref T storage, T value, global::System.Action? onChanged, [global::System.Runtime.CompilerServices.CallerMemberName] string? propertyName = null)
+            protected bool SetProperty<T>(ref T storage, T value, global::System.Action{{nullable}} onChanged, [global::System.Runtime.CompilerServices.CallerMemberName] string{{nullable}} propertyName = null)
             {
                 if (global::System.Collections.Generic.EqualityComparer<T>.Default.Equals(storage, value))
                 {
@@ -110,7 +100,7 @@ internal static class BindableValidatorSyntax
                 return true;
             }
 
-            protected void RaisePropertyChanged([global::System.Runtime.CompilerServices.CallerMemberName] string? propertyName = null)
+            protected void RaisePropertyChanged([global::System.Runtime.CompilerServices.CallerMemberName] string{{nullable}} propertyName = null)
             {
                 OnPropertyChanged(new global::System.ComponentModel.PropertyChangedEventArgs(propertyName));
             }
@@ -120,329 +110,125 @@ internal static class BindableValidatorSyntax
                 PropertyChanged?.Invoke(this, args);
             }
 
-            public global::System.Collections.IEnumerable GetErrors(string? propertyName)
-            {
-                if (string.IsNullOrEmpty(propertyName))
-                {
-                    return __psg_GetAllErrors();
-                }
-
-                if (__psg_errors.TryGetValue(propertyName!, out global::System.Collections.Generic.List<global::System.ComponentModel.DataAnnotations.ValidationResult>? propertyErrors))
-                {
-                    return propertyErrors;
-                }
-
-                return global::System.Array.Empty<global::System.ComponentModel.DataAnnotations.ValidationResult>();
-            }
-
-            public void ValidateProperty(object? value, [global::System.Runtime.CompilerServices.CallerMemberName] string? propertyName = null)
-            {
-                if (propertyName is null)
-                {
-                    throw new global::System.ArgumentNullException(nameof(propertyName));
-                }
-
-                global::System.ComponentModel.DataAnnotations.ValidationContext ctx = __psg_ValidationContext;
-                ctx.MemberName = propertyName;
-                ctx.DisplayName = __psg_GetDisplayNameForProperty(propertyName);
-
-                global::System.Collections.Generic.List<global::System.ComponentModel.DataAnnotations.ValidationResult> propertyErrors = new();
-                bool isValid = global::System.ComponentModel.DataAnnotations.Validator.TryValidateProperty(value, ctx, propertyErrors);
-
-                bool hadErrors = __psg_errors.TryGetValue(propertyName, out global::System.Collections.Generic.List<global::System.ComponentModel.DataAnnotations.ValidationResult>? previousErrors)
-                                 && previousErrors!.Count > 0;
-
-                if (isValid)
-                {
-                    if (hadErrors)
-                    {
-                        __psg_errors.Remove(propertyName);
-                        __psg_totalErrors--;
-                        __psg_OnErrorsChanged(propertyName);
-                    }
-                }
-                else
-                {
-                    if (!hadErrors)
-                    {
-                        __psg_totalErrors++;
-                    }
-
-                    __psg_errors[propertyName] = propertyErrors;
-                    __psg_OnErrorsChanged(propertyName);
-                }
-            }
-
-            public void ValidateAllProperties()
-            {
-                global::System.Collections.Generic.List<global::System.ComponentModel.DataAnnotations.ValidationResult> validationResults = new();
-                bool isValid = global::System.ComponentModel.DataAnnotations.Validator.TryValidateObject(this, __psg_ValidationContext, validationResults, true);
-
-                global::System.Collections.Generic.Dictionary<string, global::System.Collections.Generic.List<global::System.ComponentModel.DataAnnotations.ValidationResult>> newErrors = new();
-                foreach (global::System.ComponentModel.DataAnnotations.ValidationResult result in validationResults)
-                {
-                    foreach (string memberName in result.MemberNames)
-                    {
-                        if (!newErrors.TryGetValue(memberName, out global::System.Collections.Generic.List<global::System.ComponentModel.DataAnnotations.ValidationResult>? list))
-                        {
-                            list = new global::System.Collections.Generic.List<global::System.ComponentModel.DataAnnotations.ValidationResult>();
-                            newErrors[memberName] = list;
-                        }
-
-                        list.Add(result);
-                    }
-                }
-
-                global::System.Collections.Generic.HashSet<string> allPropertyNames = new(__psg_errors.Keys);
-                foreach (string key in newErrors.Keys)
-                {
-                    allPropertyNames.Add(key);
-                }
-
-                global::System.Collections.Generic.Dictionary<string, bool> hadErrorsSnapshot = new();
-                foreach (string propName in allPropertyNames)
-                {
-                    hadErrorsSnapshot[propName] = __psg_errors.TryGetValue(propName, out global::System.Collections.Generic.List<global::System.ComponentModel.DataAnnotations.ValidationResult>? oldList) && oldList!.Count > 0;
-                }
-
-                __psg_errors.Clear();
-                foreach (global::System.Collections.Generic.KeyValuePair<string, global::System.Collections.Generic.List<global::System.ComponentModel.DataAnnotations.ValidationResult>> kvp in newErrors)
-                {
-                    __psg_errors[kvp.Key] = kvp.Value;
-                }
-
-                foreach (string propName in allPropertyNames)
-                {
-                    bool hadPropErrors = hadErrorsSnapshot[propName];
-                    bool hasPropErrors = newErrors.TryGetValue(propName, out global::System.Collections.Generic.List<global::System.ComponentModel.DataAnnotations.ValidationResult>? newList) && newList!.Count > 0;
-
-                    if (hasPropErrors && !hadPropErrors)
-                    {
-                        __psg_totalErrors++;
-                        __psg_OnErrorsChanged(propName);
-                    }
-                    else if (!hasPropErrors && hadPropErrors)
-                    {
-                        __psg_totalErrors--;
-                        __psg_OnErrorsChanged(propName);
-                    }
-                    else if (hadPropErrors && hasPropErrors)
-                    {
-                        __psg_OnErrorsChanged(propName);
-                    }
-                }
-            }
-
-            public void ClearAllErrors()
-            {
-                if (__psg_totalErrors == 0)
-                {
-                    return;
-                }
-
-                string[] propertyNames = __psg_errors.Keys.ToArray();
-                __psg_errors.Clear();
-                __psg_totalErrors = 0;
-
-                foreach (string propName in propertyNames)
-                {
-                    __psg_OnErrorsChanged(propName);
-                }
-            }
-
-            public void ClearErrors(string? propertyName = null)
-            {
-                if (propertyName is null)
-                {
-                    ClearAllErrors();
-                    return;
-                }
-
-                if (__psg_errors.Remove(propertyName))
-                {
-                    __psg_totalErrors--;
-                    __psg_OnErrorsChanged(propertyName);
-                }
-            }
-
-            private void __psg_OnErrorsChanged(string propertyName)
-            {
-                ErrorsChanged?.Invoke(this, new global::System.ComponentModel.DataErrorsChangedEventArgs(propertyName));
-                RaisePropertyChanged(nameof(HasErrors));
-            }
-
-            private string __psg_GetDisplayNameForProperty(string propertyName)
-            {
-                global::System.Type type = GetType();
-
-                global::System.Reflection.PropertyInfo? propertyInfo = type.GetProperty(propertyName);
-                if (propertyInfo is not null)
-                {
-                    global::System.ComponentModel.DataAnnotations.DisplayAttribute? displayAttribute =
-                        (global::System.ComponentModel.DataAnnotations.DisplayAttribute?)global::System.Attribute.GetCustomAttribute(propertyInfo, typeof(global::System.ComponentModel.DataAnnotations.DisplayAttribute));
-                    if (displayAttribute is not null)
-                    {
-                        return displayAttribute.GetName() ?? propertyName;
-                    }
-                }
-
-                return propertyName;
-            }
-
-            private global::System.Collections.Generic.IEnumerable<global::System.ComponentModel.DataAnnotations.ValidationResult> __psg_GetAllErrors()
-            {
-                return __psg_errors.Values.SelectMany(static e => e);
-            }
             """);
 
-    private static ImmutableArray<MemberDeclarationSyntax> ParseInlineValidationOnlyMembers() =>
+    // Both inline modes must commit and notify in the same order as the Core validator.
+    // All references are qualified so consumers need no implicit imports.
+    private static ImmutableArray<MemberDeclarationSyntax> ParseValidationMembers(string nullable) =>
         ParseMembersFromClassBody(
-            """
-            private readonly global::System.Collections.Generic.Dictionary<string, global::System.Collections.Generic.List<global::System.ComponentModel.DataAnnotations.ValidationResult>> __psg_errors = new();
-
-            private int __psg_totalErrors;
-
-            private global::System.ComponentModel.DataAnnotations.ValidationContext? __psg_vctx;
+            $$"""
+            private global::System.Collections.Generic.Dictionary<string, global::System.Collections.Generic.List<global::System.ComponentModel.DataAnnotations.ValidationResult>> __psg_errors =
+                new global::System.Collections.Generic.Dictionary<string, global::System.Collections.Generic.List<global::System.ComponentModel.DataAnnotations.ValidationResult>>();
+            private int __psg_revision;
+            private global::System.Collections.Generic.HashSet<string>{{nullable}} __psg_pendingErrorNotifications;
 
             private global::System.ComponentModel.DataAnnotations.ValidationContext __psg_ValidationContext =>
-                __psg_vctx ??= new global::System.ComponentModel.DataAnnotations.ValidationContext(this);
+                new global::System.ComponentModel.DataAnnotations.ValidationContext(this);
 
             /// <inheritdoc cref="global::System.ComponentModel.INotifyDataErrorInfo.ErrorsChanged"/>
-            public event global::System.EventHandler<global::System.ComponentModel.DataErrorsChangedEventArgs>? ErrorsChanged;
+            public event global::System.EventHandler<global::System.ComponentModel.DataErrorsChangedEventArgs>{{nullable}} ErrorsChanged;
 
-            public bool HasErrors => __psg_totalErrors > 0;
+            public bool HasErrors => __psg_errors.Count != 0;
 
-            public global::System.Collections.IEnumerable GetErrors(string? propertyName)
+            public global::System.Collections.IEnumerable GetErrors(string{{nullable}} propertyName)
             {
                 if (string.IsNullOrEmpty(propertyName))
                 {
-                    return __psg_GetAllErrors();
+                    var snapshot = new global::System.Collections.Generic.List<global::System.ComponentModel.DataAnnotations.ValidationResult>();
+                    foreach (var group in __psg_errors.Values)
+                        snapshot.AddRange(group);
+                    return snapshot.AsReadOnly();
                 }
 
-                if (__psg_errors.TryGetValue(propertyName!, out global::System.Collections.Generic.List<global::System.ComponentModel.DataAnnotations.ValidationResult>? propertyErrors))
-                {
-                    return propertyErrors;
-                }
-
+                if (__psg_errors.TryGetValue(propertyName, out var errors))
+                    return errors.AsReadOnly();
                 return global::System.Array.Empty<global::System.ComponentModel.DataAnnotations.ValidationResult>();
             }
 
-            public void ValidateProperty(object? value, [global::System.Runtime.CompilerServices.CallerMemberName] string? propertyName = null)
+            public void ValidateProperty(object{{nullable}} value, [global::System.Runtime.CompilerServices.CallerMemberName] string{{nullable}} propertyName = null)
             {
                 if (propertyName is null)
-                {
                     throw new global::System.ArgumentNullException(nameof(propertyName));
-                }
 
-                global::System.ComponentModel.DataAnnotations.ValidationContext ctx = __psg_ValidationContext;
-                ctx.MemberName = propertyName;
-                ctx.DisplayName = __psg_GetDisplayNameForProperty(propertyName);
+                var context = __psg_ValidationContext;
+                context.MemberName = propertyName;
+                var property = GetType().GetProperty(propertyName);
+                var display = property is null ? null : global::System.Attribute.GetCustomAttribute(
+                    property, typeof(global::System.ComponentModel.DataAnnotations.DisplayAttribute))
+                    as global::System.ComponentModel.DataAnnotations.DisplayAttribute;
+                context.DisplayName = display?.GetName() ?? propertyName;
 
-                global::System.Collections.Generic.List<global::System.ComponentModel.DataAnnotations.ValidationResult> propertyErrors = new();
-                bool isValid = global::System.ComponentModel.DataAnnotations.Validator.TryValidateProperty(value, ctx, propertyErrors);
-
-                bool hadErrors = __psg_errors.TryGetValue(propertyName, out global::System.Collections.Generic.List<global::System.ComponentModel.DataAnnotations.ValidationResult>? previousErrors)
-                                 && previousErrors!.Count > 0;
-
-                if (isValid)
+                var errors = new global::System.Collections.Generic.List<global::System.ComponentModel.DataAnnotations.ValidationResult>();
+                if (global::System.ComponentModel.DataAnnotations.Validator.TryValidateProperty(value, context, errors))
                 {
-                    if (hadErrors)
-                    {
-                        __psg_errors.Remove(propertyName);
-                        __psg_totalErrors--;
-                        __psg_OnErrorsChanged(propertyName);
-                    }
+                    ClearErrors(propertyName);
+                    return;
                 }
-                else
-                {
-                    if (!hadErrors)
-                    {
-                        __psg_totalErrors++;
-                    }
 
-                    __psg_errors[propertyName] = propertyErrors;
-                    __psg_OnErrorsChanged(propertyName);
-                }
+                __psg_errors[propertyName] = errors;
+                __psg_OnErrorsChanged(propertyName, ++__psg_revision);
             }
 
             public void ValidateAllProperties()
             {
-                global::System.Collections.Generic.List<global::System.ComponentModel.DataAnnotations.ValidationResult> validationResults = new();
-                bool isValid = global::System.ComponentModel.DataAnnotations.Validator.TryValidateObject(this, __psg_ValidationContext, validationResults, true);
-
-                global::System.Collections.Generic.Dictionary<string, global::System.Collections.Generic.List<global::System.ComponentModel.DataAnnotations.ValidationResult>> newErrors = new();
-                foreach (global::System.ComponentModel.DataAnnotations.ValidationResult result in validationResults)
+                var results = new global::System.Collections.Generic.List<global::System.ComponentModel.DataAnnotations.ValidationResult>();
+                global::System.ComponentModel.DataAnnotations.Validator.TryValidateObject(this, __psg_ValidationContext, results, true);
+                var next = new global::System.Collections.Generic.Dictionary<string, global::System.Collections.Generic.List<global::System.ComponentModel.DataAnnotations.ValidationResult>>();
+                foreach (var result in results)
                 {
-                    foreach (string memberName in result.MemberNames)
+                    foreach (string name in global::System.Linq.Enumerable.DefaultIfEmpty(result.MemberNames, string.Empty))
                     {
-                        if (!newErrors.TryGetValue(memberName, out global::System.Collections.Generic.List<global::System.ComponentModel.DataAnnotations.ValidationResult>? list))
+                        string key = name ?? string.Empty;
+                        if (!next.TryGetValue(key, out var list))
                         {
                             list = new global::System.Collections.Generic.List<global::System.ComponentModel.DataAnnotations.ValidationResult>();
-                            newErrors[memberName] = list;
+                            next.Add(key, list);
                         }
-
                         list.Add(result);
                     }
                 }
+                __psg_ReplaceErrors(next);
+            }
 
-                global::System.Collections.Generic.HashSet<string> allPropertyNames = new(__psg_errors.Keys);
-                foreach (string key in newErrors.Keys)
+            private void __psg_ReplaceErrors(global::System.Collections.Generic.Dictionary<string, global::System.Collections.Generic.List<global::System.ComponentModel.DataAnnotations.ValidationResult>> next)
+            {
+                var changed = new global::System.Collections.Generic.HashSet<string>(__psg_errors.Keys);
+                changed.UnionWith(next.Keys);
+                // A nested batch takes over undelivered names. A single-property edit
+                // invalidates only that name, so unrelated notifications still run.
+                if (__psg_pendingErrorNotifications != null)
+                    changed.UnionWith(__psg_pendingErrorNotifications);
+                if (changed.Count == 0)
+                    return;
+                __psg_errors = next;
+                __psg_pendingErrorNotifications = changed;
+                ++__psg_revision;
+                var keys = new string[changed.Count];
+                changed.CopyTo(keys);
+                try
                 {
-                    allPropertyNames.Add(key);
-                }
-
-                global::System.Collections.Generic.Dictionary<string, bool> hadErrorsSnapshot = new();
-                foreach (string propName in allPropertyNames)
-                {
-                    hadErrorsSnapshot[propName] = __psg_errors.TryGetValue(propName, out global::System.Collections.Generic.List<global::System.ComponentModel.DataAnnotations.ValidationResult>? oldList) && oldList!.Count > 0;
-                }
-
-                __psg_errors.Clear();
-                foreach (global::System.Collections.Generic.KeyValuePair<string, global::System.Collections.Generic.List<global::System.ComponentModel.DataAnnotations.ValidationResult>> kvp in newErrors)
-                {
-                    __psg_errors[kvp.Key] = kvp.Value;
-                }
-
-                foreach (string propName in allPropertyNames)
-                {
-                    bool hadPropErrors = hadErrorsSnapshot[propName];
-                    bool hasPropErrors = newErrors.TryGetValue(propName, out global::System.Collections.Generic.List<global::System.ComponentModel.DataAnnotations.ValidationResult>? newList) && newList!.Count > 0;
-
-                    if (hasPropErrors && !hadPropErrors)
+                    foreach (string key in keys)
                     {
-                        __psg_totalErrors++;
-                        __psg_OnErrorsChanged(propName);
+                        if (!global::System.Object.ReferenceEquals(__psg_pendingErrorNotifications, changed))
+                            break;
+                        if (changed.Contains(key))
+                            __psg_OnErrorsChanged(key, __psg_revision);
                     }
-                    else if (!hasPropErrors && hadPropErrors)
-                    {
-                        __psg_totalErrors--;
-                        __psg_OnErrorsChanged(propName);
-                    }
-                    else if (hadPropErrors && hasPropErrors)
-                    {
-                        __psg_OnErrorsChanged(propName);
-                    }
+                }
+                finally
+                {
+                    if (global::System.Object.ReferenceEquals(__psg_pendingErrorNotifications, changed))
+                        __psg_pendingErrorNotifications = null;
                 }
             }
 
             public void ClearAllErrors()
             {
-                if (__psg_totalErrors == 0)
-                {
-                    return;
-                }
-
-                string[] propertyNames = __psg_errors.Keys.ToArray();
-                __psg_errors.Clear();
-                __psg_totalErrors = 0;
-
-                foreach (string propName in propertyNames)
-                {
-                    __psg_OnErrorsChanged(propName);
-                }
+                if (HasErrors)
+                    __psg_ReplaceErrors(new global::System.Collections.Generic.Dictionary<string, global::System.Collections.Generic.List<global::System.ComponentModel.DataAnnotations.ValidationResult>>());
             }
 
-            public void ClearErrors(string? propertyName = null)
+            public void ClearErrors(string{{nullable}} propertyName = null)
             {
                 if (propertyName is null)
                 {
@@ -451,39 +237,15 @@ internal static class BindableValidatorSyntax
                 }
 
                 if (__psg_errors.Remove(propertyName))
-                {
-                    __psg_totalErrors--;
-                    __psg_OnErrorsChanged(propertyName);
-                }
+                    __psg_OnErrorsChanged(propertyName, ++__psg_revision);
             }
 
-            private void __psg_OnErrorsChanged(string propertyName)
+            private void __psg_OnErrorsChanged(string propertyName, int batch)
             {
+                __psg_pendingErrorNotifications?.Remove(propertyName);
                 ErrorsChanged?.Invoke(this, new global::System.ComponentModel.DataErrorsChangedEventArgs(propertyName));
-                RaisePropertyChanged(nameof(HasErrors));
-            }
-
-            private string __psg_GetDisplayNameForProperty(string propertyName)
-            {
-                global::System.Type type = GetType();
-
-                global::System.Reflection.PropertyInfo? propertyInfo = type.GetProperty(propertyName);
-                if (propertyInfo is not null)
-                {
-                    global::System.ComponentModel.DataAnnotations.DisplayAttribute? displayAttribute =
-                        (global::System.ComponentModel.DataAnnotations.DisplayAttribute?)global::System.Attribute.GetCustomAttribute(propertyInfo, typeof(global::System.ComponentModel.DataAnnotations.DisplayAttribute));
-                    if (displayAttribute is not null)
-                    {
-                        return displayAttribute.GetName() ?? propertyName;
-                    }
-                }
-
-                return propertyName;
-            }
-
-            private global::System.Collections.Generic.IEnumerable<global::System.ComponentModel.DataAnnotations.ValidationResult> __psg_GetAllErrors()
-            {
-                return __psg_errors.Values.SelectMany(static e => e);
+                if (batch == __psg_revision)
+                    RaisePropertyChanged(nameof(HasErrors));
             }
             """);
 

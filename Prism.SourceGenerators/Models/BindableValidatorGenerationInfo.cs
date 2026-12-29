@@ -20,6 +20,8 @@ internal enum BindableValidatorEmitMode
 /// </summary>
 /// <param name="Hierarchy">Type hierarchy for nested partial declarations.</param>
 /// <param name="EmitMode">How to emit BindableValidator support.</param>
+/// <param name="Changed">Missing notification members for inline generation.</param>
 internal sealed record BindableValidatorGenerationInfo(
     HierarchyInfo Hierarchy,
-    BindableValidatorEmitMode EmitMode);
+    BindableValidatorEmitMode EmitMode,
+    NotificationMembers Changed);
