@@ -9,7 +9,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="NuGet.Packaging" Version="7.9.0" />
+    <PackageReference Include="NuGet.Packaging" Version="8.0.1" />
     <!-- Minimum fixed version for GHSA-r5w3-c3gf-w53h in the NUKE tool graph. -->
     <PackageReference Include="YamlDotNet" Version="18.1.2" PrivateAssets="all" />
     <PackageReference Include="Nuke.Common" Version="10.1.0" />
