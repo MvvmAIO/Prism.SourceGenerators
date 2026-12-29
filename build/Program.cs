@@ -1,4 +1,5 @@
 ﻿using System.IO;
+using System.Linq;
 using System;
 
 using Nuke.Common;
@@ -63,12 +64,28 @@ sealed class Build : NukeBuild
         .DependsOn(Compile)
         .Executes(() =>
         {
-            DotNetTest(s => s
-                .SetProjectFile(SolutionFile)
-                .SetConfiguration(Configuration)
-                .EnableNoBuild()
-                .SetResultsDirectory(TestResultsDirectory)
-                .SetLoggers("trx;LogFileName=test-results.trx"));
+            // Derive the list from the solution so new suites get a distinct archive.
+            var projects = System.Xml.Linq.XDocument.Load(SolutionFile).Descendants("Project")
+                .Select(p => (string)p.Attribute("Path")!)
+                .Where(path => path.Contains(".Tests", StringComparison.Ordinal))
+                .ToArray();
+            if (projects.Length == 0)
+                throw new InvalidOperationException("No test projects in the solution.");
+
+            foreach (string project in projects)
+            {
+                string file = Path.GetFileNameWithoutExtension(project) + ".trx";
+                DotNetTest(s => s
+                    .SetProjectFile(Root / project)
+                    .SetConfiguration(Configuration)
+                    .EnableNoBuild()
+                    .SetResultsDirectory(TestResultsDirectory)
+                    .SetLoggers($"trx;LogFileName={file}"));
+                var result = System.Xml.Linq.XDocument.Load(TestResultsDirectory / file);
+                var counters = result.Descendants().Single(x => x.Name.LocalName == "Counters");
+                if ((int?)counters.Attribute("total") is not > 0 || (int?)counters.Attribute("passed") is not > 0)
+                    throw new InvalidOperationException($"No tests passed for {project}.");
+            }
         });
 
     Target Pack => _ => _

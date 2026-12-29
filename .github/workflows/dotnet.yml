@@ -16,7 +16,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -29,6 +29,8 @@ jobs:
 
     steps:
     - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
     - name: Setup .NET 8 SDK
       uses: actions/setup-dotnet@v6
       with:
@@ -55,6 +57,7 @@ jobs:
       with:
         name: test-results
         path: ./TestResults/**/*.trx
+        if-no-files-found: error
     - name: Upload CI log
       if: always()
       uses: actions/upload-artifact@v7
@@ -62,52 +65,6 @@ jobs:
         name: ci-log
         path: ./ci.log
         if-no-files-found: warn
-    - name: Generate test badge payload
-      if: always()
-      shell: pwsh
-      run: |
-        $trxFiles = Get-ChildItem -Path "./TestResults" -Filter "*.trx" -Recurse -ErrorAction SilentlyContinue
-        $total = 0
-        $passed = 0
-        $failed = 0
-        $skipped = 0
-
-        foreach ($file in $trxFiles) {
-          [xml]$trx = Get-Content $file.FullName
-          $counters = $trx.TestRun.ResultSummary.Counters
-          if ($null -ne $counters) {
-            $total += [int]$counters.total
-            $passed += [int]$counters.passed
-            $failed += [int]$counters.failed
-            $skipped += [int]$counters.notExecuted
-          }
-        }
-
-        if ($failed -gt 0) {
-          $color = "red"
-        } elseif ($skipped -gt 0) {
-          $color = "yellow"
-        } else {
-          $color = "brightgreen"
-        }
-
-        $message = "$passed passed | $failed failed | $skipped skipped"
-        $payload = @{
-          schemaVersion = 1
-          label = "tests"
-          message = $message
-          color = $color
-        } | ConvertTo-Json -Compress
-
-        New-Item -ItemType Directory -Path ".github/badges" -Force | Out-Null
-        Set-Content -Path ".github/badges/tests.json" -Value $payload
-
-    - name: Commit test badge payload
-      if: github.event_name == 'push' && github.ref == 'refs/heads/master'
-      uses: stefanzweifel/git-auto-commit-action@v7
-      with:
-        commit_message: "chore(ci): update test badge payload [skip ci]"
-        file_pattern: .github/badges/tests.json
     - name: Write CI summary
       if: always()
       shell: bash
@@ -124,3 +81,69 @@ jobs:
           echo "- \`test-results\` (.trx)"
           echo "- \`ci-log\` (full Nuke/CLI output)"
         } >> "$GITHUB_STEP_SUMMARY"
+
+  # Publish the last successful master run only. No PR build receives write access.
+  badge:
+    needs: build
+    if: success() && github.event_name == 'push' && github.ref == 'refs/heads/master'
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        ref: master
+    - uses: actions/download-artifact@v8
+      with:
+        name: test-results
+        path: TestResults
+    - name: Generate test badge payload
+      shell: pwsh
+      run: |
+        if ((git rev-parse HEAD) -ne $env:GITHUB_SHA) { throw 'Master has moved since this run.' }
+        $trxFiles = Get-ChildItem -Path "./TestResults" -Filter "*.trx" -File -Recurse
+        $expected = @(
+          "Prism.SourceGenerators.Tests.trx"
+          "Prism.SourceGenerators.Tests.Roslyn5000.trx"
+          "Prism.SourceGenerators.Integration.Tests.trx"
+        )
+        if (Compare-Object $expected @($trxFiles.Name)) {
+          throw "Incomplete or unexpected test suite set. Found $($trxFiles.Name -join ', ')"
+        }
+        $passed = 0
+        $skipped = 0
+
+        foreach ($file in $trxFiles) {
+          [xml]$trx = Get-Content -LiteralPath $file.FullName -Raw
+          $counters = $trx.TestRun.ResultSummary.Counters
+          if ([int]$counters.total -le 0 -or [int]$counters.failed -ne 0 -or
+              [int]$counters.passed + [int]$counters.notExecuted -ne [int]$counters.total) {
+            throw "Invalid test result in $file"
+          }
+          $passed += [int]$counters.passed
+          $skipped += [int]$counters.notExecuted
+        }
+
+        if ($skipped -gt 0) {
+          $color = "yellow"
+        } else {
+          $color = "brightgreen"
+        }
+
+        $message = "$passed passed | 0 failed | $skipped skipped"
+        Write-Host $message
+        $payload = [ordered]@{
+          schemaVersion = 1
+          label = "tests"
+          message = $message
+          color = $color
+        } | ConvertTo-Json -Compress
+
+        New-Item -ItemType Directory -Path ".github/badges" -Force | Out-Null
+        Set-Content -Path ".github/badges/tests.json" -Value $payload
+
+    - name: Commit test badge payload
+      uses: stefanzweifel/git-auto-commit-action@v7
+      with:
+        commit_message: "chore(ci): update test badge payload [skip ci]"
+        file_pattern: .github/badges/tests.json

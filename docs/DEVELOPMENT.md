@@ -79,7 +79,7 @@ dotnet test Prism.SourceGenerators.slnx --configuration Release --no-build
 dotnet test Prism.SourceGenerators.slnx -c Release
 ```
 
-TRX 输出：`TestResults/test-results.trx`（CI 制品）。
+Nuke 为每个测试项目写入独立的 `TestResults/<项目名>.trx`。CI 将它们上传到 `test-results` 制品，只有 `master` 分支的推送构建成功且测试报告齐全时，才会更新测试徽章。
 
 ## 临时与实验
 
