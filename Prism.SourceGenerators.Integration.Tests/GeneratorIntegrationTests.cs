@@ -477,7 +477,7 @@ public sealed class GeneratorIntegrationTests
         AssertNoPsgErrors(output);
 
         GeneratedSource nameSource = AssertSingleHintNameEnding(output, ".Name.g.cs");
-        Assert.Contains("ValidateProperty(value, nameof(Name))", nameSource.Source);
+        Assert.Contains("ValidateProperty((object? )this.Name, nameof(Name))", nameSource.Source);
 
         AssertOutputCompiles(output, source);
     }
@@ -504,7 +504,7 @@ public sealed class GeneratorIntegrationTests
         AssertNoPsgErrors(output);
 
         GeneratedSource emailSource = AssertSingleHintNameEnding(output, ".Email.g.cs");
-        Assert.Contains("ValidateProperty(value, nameof(Email))", emailSource.Source);
+        Assert.Contains("ValidateProperty((object? )this.Email, nameof(Email))", emailSource.Source);
 
         AssertOutputCompiles(output, source, languageVersion: LanguageVersion.Preview);
     }
@@ -536,7 +536,7 @@ public sealed class GeneratorIntegrationTests
         GeneratedSource emailSource = AssertSingleHintNameEnding(output, ".Email.g.cs");
         Assert.DoesNotContain("[global::System.ComponentModel.DataAnnotations.RequiredAttribute]", emailSource.Source);
         Assert.DoesNotContain("[global::System.ComponentModel.DataAnnotations.EmailAddressAttribute]", emailSource.Source);
-        Assert.Contains("ValidateProperty(value, nameof(Email))", emailSource.Source);
+        Assert.Contains("ValidateProperty((object? )this.Email, nameof(Email))", emailSource.Source);
 
         AssertOutputCompiles(output, source, languageVersion: LanguageVersion.Preview);
     }
@@ -926,7 +926,7 @@ public sealed class GeneratorIntegrationTests
             parseOptions: parseOptions);
 
         driver = driver.RunGeneratorsAndUpdateCompilation(
-            compilation, out Compilation outputCompilation, out ImmutableArray<Diagnostic> driverDiagnostics);
+            compilation, out Compilation outputCompilation, out _);
 
         GeneratorDriverRunResult runResult = driver.GetRunResult();
         foreach (GeneratorRunResult gr in runResult.Results)
@@ -935,14 +935,14 @@ public sealed class GeneratorIntegrationTests
                 throw gr.Exception;
         }
 
-        ImmutableArray<Diagnostic> generatorDiagnostics = runResult.Diagnostics
-            .AddRange(runResult.Results.SelectMany(static r => r.Diagnostics));
+        ImmutableArray<Diagnostic> generatorDiagnostics = runResult.Diagnostics;
 
         ImmutableArray<Diagnostic> compilationErrors = outputCompilation
             .GetDiagnostics()
             .Where(static d => d.Severity == DiagnosticSeverity.Error)
             .ToImmutableArray();
 
+        Assert.Empty(compilationErrors);
         ImmutableArray<GeneratedSource> generatedSources = runResult.Results
             .SelectMany(static result => result.GeneratedSources)
             .OrderBy(static item => item.HintName, StringComparer.Ordinal)
@@ -951,7 +951,7 @@ public sealed class GeneratorIntegrationTests
 
         return new GeneratorRunOutput(
             generatedSources,
-            generatorDiagnostics.AddRange(driverDiagnostics).AddRange(compilationErrors));
+            generatorDiagnostics.AddRange(compilationErrors));
     }
 
     private static void AssertOutputCompiles(

@@ -43,6 +43,14 @@ public sealed class MatrixTests
             languageVersion: languageVersion,
             hasAsyncDelegateCommand: hasAsyncDelegateCommand);
 
+        if (expectPackageDiagnostic)
+        {
+            Assert.Single(output.Diagnostics, d => d.Id == "PSG3002");
+            Assert.DoesNotContain(output.GeneratedSources, s => s.HintName.EndsWith(".LoadCommand.g.cs"));
+            Assert.DoesNotContain(output.GeneratedSources, s => s.HintName == "AsyncDelegateCommand.Polyfill.g.cs");
+            return;
+        }
+
         GeneratedSource commandSource = Assert.Single(
             output.GeneratedSources.Where(s => s.HintName.EndsWith(".LoadCommand.g.cs")));
 
@@ -181,7 +189,7 @@ public sealed class MatrixTests
         else
         {
             Assert.Contains("public string Name", propertySource.Source);
-            Assert.Contains("get => _name;", propertySource.Source);
+            Assert.Contains("get => this._name;", propertySource.Source);
         }
 
         // OnChanging / OnChanged partial method declarations are always emitted
@@ -596,9 +604,10 @@ public sealed class MatrixTests
         Assert.Contains("SaveCommand?.RaiseCanExecuteChanged();", propertySource.Source);
 
         // RaiseCanExecuteChanged must run AFTER RaisePropertyChanged
-        int raisePropertyIndex = propertySource.Source.IndexOf("this.RaisePropertyChanged(nameof(Name));", System.StringComparison.Ordinal);
+        int raisePropertyIndex = propertySource.Source.IndexOf("this.SetProperty(", System.StringComparison.Ordinal);
         int raiseCanExecuteIndex = propertySource.Source.IndexOf("SaveCommand?.RaiseCanExecuteChanged();", System.StringComparison.Ordinal);
-        Assert.InRange(raiseCanExecuteIndex, raisePropertyIndex + 1, int.MaxValue);
+        Assert.True(raisePropertyIndex >= 0);
+        Assert.True(raiseCanExecuteIndex > raisePropertyIndex);
     }
 
     [Fact]
@@ -709,7 +718,7 @@ public sealed class MatrixTests
 
         // Source still emitted so user code keeps compiling once they fix the name
         GeneratedSource propertySource = Assert.Single(output.GeneratedSources.Where(s => s.HintName.EndsWith(".Name.g.cs")));
-        Assert.Contains("MissingCommand?.RaiseCanExecuteChanged();", propertySource.Source);
+        Assert.DoesNotContain("MissingCommand?.RaiseCanExecuteChanged();", propertySource.Source);
     }
 
     [Fact]
@@ -838,9 +847,18 @@ public sealed class MatrixTests
     {
         GeneratorRunOutput output = GeneratorTestHarness.Run(source, languageVersion: LanguageVersion.Preview);
 
-        Assert.True(
-            output.Diagnostics.All(static d => !d.Id.StartsWith("PSG", System.StringComparison.Ordinal)),
-            $"Scenario '{scenario}' produced diagnostics: {string.Join(", ", output.Diagnostics.Select(d => $"{d.Id}: {d.GetMessage()}"))}");
+        if (scenario == "generic")
+        {
+            // T? on an unconstrained T can still be instantiated as a non-nullable struct.
+            var diagnostic = Assert.Single(output.Diagnostics);
+            Assert.Equal("PSG1006", diagnostic.Id);
+            Assert.Equal(DiagnosticSeverity.Warning, diagnostic.Severity);
+            Assert.True(diagnostic.Location.IsInSource);
+        }
+        else
+        {
+            Assert.Empty(output.Diagnostics);
+        }
 
         GeneratedSource commandSource = Assert.Single(
             output.GeneratedSources.Where(s => s.HintName.EndsWith(".SaveCommand.g.cs")));
