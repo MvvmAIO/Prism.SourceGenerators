@@ -272,7 +272,7 @@ public sealed class Roslyn5000SmokeTests
         GeneratedSource propertySource = Assert.Single(
             output.GeneratedSources.Where(s => s.HintName.EndsWith(".Name.g.cs")));
 
-        Assert.Contains("ValidateProperty(value, nameof(Name))", propertySource.Source);
+        Assert.Contains("ValidateProperty((object? )this.Name, nameof(Name))", propertySource.Source);
     }
 
     [Fact]
@@ -550,6 +550,7 @@ internal static class Roslyn5000TestHarness
             {
                 public class DelegateCommand
                 {
+                    public void RaiseCanExecuteChanged() { }
                     public DelegateCommand(Action execute) { }
                     public DelegateCommand(Action execute, Func<bool> canExecute) { }
                     public DelegateCommand ObservesProperty<T>(Func<T> propertyExpression) => this;
@@ -557,6 +558,7 @@ internal static class Roslyn5000TestHarness
 
                 public class DelegateCommand<T>
                 {
+                    public void RaiseCanExecuteChanged() { }
                     public DelegateCommand(Action<T> execute) { }
                     public DelegateCommand(Action<T> execute, Func<T, bool> canExecute) { }
                     public DelegateCommand<T> ObservesProperty<TProperty>(Func<TProperty> propertyExpression) => this;
@@ -564,7 +566,10 @@ internal static class Roslyn5000TestHarness
 
                 public class AsyncDelegateCommand
                 {
+                    public void RaiseCanExecuteChanged() { }
                     public AsyncDelegateCommand(Func<Task> execute) { }
+                    public AsyncDelegateCommand(Func<CancellationToken, Task> execute) { }
+                    public AsyncDelegateCommand(Func<CancellationToken, Task> execute, Func<bool> canExecute) { }
                     public AsyncDelegateCommand(Func<Task> execute, Func<bool> canExecute) { }
                     public AsyncDelegateCommand EnableParallelExecution() => this;
                     public AsyncDelegateCommand CancelAfter(TimeSpan timeout) => this;
@@ -576,7 +581,10 @@ internal static class Roslyn5000TestHarness
 
                 public class AsyncDelegateCommand<T>
                 {
+                    public void RaiseCanExecuteChanged() { }
                     public AsyncDelegateCommand(Func<T, Task> execute) { }
+                    public AsyncDelegateCommand(Func<T, CancellationToken, Task> execute) { }
+                    public AsyncDelegateCommand(Func<T, CancellationToken, Task> execute, Func<T, bool> canExecute) { }
                     public AsyncDelegateCommand(Func<T, Task> execute, Func<T, bool> canExecute) { }
                     public AsyncDelegateCommand<T> EnableParallelExecution() => this;
                     public AsyncDelegateCommand<T> CancelAfter(TimeSpan timeout) => this;
@@ -623,7 +631,7 @@ internal static class Roslyn5000TestHarness
                     void ShowDialog(string name, IDialogParameters? parameters, System.Action<IDialogResult>? callback);
                 }
             }
-            """ + prism9Regions + prism8Regions + userSource;
+            """ + prism9Regions + prism8Regions;
 
         SyntaxTree syntaxTree = CSharpSyntaxTree.ParseText(
             harness,
@@ -631,7 +639,9 @@ internal static class Roslyn5000TestHarness
 
         CSharpCompilation compilation = CSharpCompilation.Create(
             "Roslyn5000SmokeTests",
-            [syntaxTree],
+            [syntaxTree, CSharpSyntaxTree.ParseText(
+                "#nullable enable\nusing System; using System.Threading; using System.Threading.Tasks; using Prism.SourceGenerators;\n" + userSource,
+                CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview))],
             Roslyn5000MetadataReferences.Get(),
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
 
@@ -656,7 +666,7 @@ internal static class Roslyn5000TestHarness
         driver = driver.RunGeneratorsAndUpdateCompilation(
             compilation,
             out Compilation outputCompilation,
-            out ImmutableArray<Diagnostic> driverDiagnostics);
+            out _);
 
         GeneratorDriverRunResult runResult = driver.GetRunResult();
         foreach (GeneratorRunResult gr in runResult.Results)
@@ -672,6 +682,7 @@ internal static class Roslyn5000TestHarness
             .Where(static d => d.Severity == DiagnosticSeverity.Error)
             .ToImmutableArray();
 
+        Assert.Empty(compilationErrors);
         ImmutableArray<GeneratedSource> generatedSources = runResult.Results
             .SelectMany(static r => r.GeneratedSources)
             .OrderBy(static s => s.HintName, System.StringComparer.Ordinal)
@@ -679,8 +690,6 @@ internal static class Roslyn5000TestHarness
             .ToImmutableArray();
 
         ImmutableArray<Diagnostic> allDiagnostics = runResult.Diagnostics
-            .AddRange(runResult.Results.SelectMany(static r => r.Diagnostics))
-            .AddRange(driverDiagnostics)
             .AddRange(compilationErrors);
 
         return new GeneratorRunOutput(generatedSources, allDiagnostics);

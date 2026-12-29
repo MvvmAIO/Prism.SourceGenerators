@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Immutable;
+using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Prism.SourceGenerators.Models;
@@ -113,12 +114,48 @@ internal static class BindableBaseSyntax
         return ImmutableArray.Create(members);
     }
 
-    public static CompilationUnitSyntax CreateCompilationUnit(HierarchyInfo hierarchy)
+    /// <summary>Reuse custom members and avoid introducing virtual/protected helpers on sealed types.</summary>
+    internal static ImmutableArray<MemberDeclarationSyntax> SelectMembers(
+        ImmutableArray<MemberDeclarationSyntax> template, NotificationMembers requested)
+    {
+        var result = ImmutableArray.CreateBuilder<MemberDeclarationSyntax>();
+        foreach (var declaration in template)
+        {
+            if (declaration is EventFieldDeclarationSyntax)
+            {
+                if ((requested & NotificationMembers.Event) != 0)
+                    result.Add(declaration);
+                continue;
+            }
+
+            var method = (MethodDeclarationSyntax)declaration;
+            var part = method.Identifier.ValueText switch
+            {
+                "SetProperty" when method.ParameterList.Parameters.Count == 4 => NotificationMembers.SetWithCallback,
+                "SetProperty" => NotificationMembers.Set,
+                "RaisePropertyChanged" or "RaisePropertyChanging" => NotificationMembers.Raise,
+                _ => NotificationMembers.On,
+            };
+            if ((requested & part) == 0)
+                continue;
+
+            if ((requested & NotificationMembers.Sealed) != 0)
+            {
+                method = method.WithModifiers(TokenList(Token(SyntaxKind.PrivateKeyword)))
+                    .WithLeadingTrivia(declaration.GetLeadingTrivia());
+            }
+            result.Add(method);
+        }
+        return result.ToImmutable();
+    }
+
+    public static CompilationUnitSyntax CreateCompilationUnit(BindableBaseGenerationInfo info)
     {
         BaseListSyntax baseList = BaseList(
             SingletonSeparatedList<BaseTypeSyntax>(
                 SimpleBaseType(ParseTypeName("global::System.ComponentModel.INotifyPropertyChanged"))));
 
-        return hierarchy.GetCompilationUnit((hierarchy.SupportsCSharp8 ? NullableMembers : LegacyMembers).Value, baseList);
+        return info.Hierarchy.GetCompilationUnit(
+            SelectMembers((info.Hierarchy.SupportsCSharp8 ? NullableMembers : LegacyMembers).Value, info.Changed), baseList);
     }
 }

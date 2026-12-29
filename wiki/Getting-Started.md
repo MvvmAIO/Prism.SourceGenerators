@@ -5,7 +5,7 @@
 在应用或类库项目中引用（版本号请以 [NuGet](https://www.nuget.org/packages/MvvmAIO.Prism.SourceGenerators) 为准）：
 
 ```xml
-<PackageReference Include="MvvmAIO.Prism.SourceGenerators" Version="0.7.0" />
+<PackageReference Include="MvvmAIO.Prism.SourceGenerators" Version="0.8.2" />
 ```
 
 或命令行：
@@ -43,7 +43,7 @@ dotnet add package MvvmAIO.Prism.SourceGenerators
 - **`[ObservableProperty]`** 标注在 **partial property** 上 → 该属性声明 **`partial`**
 - **`[BindableBase]`** 标注的类 → **`partial class`**
 
-违反时会得到 **PSG0001–PSG0004**。在波浪线处 **Ctrl+.**（或 **Alt+Enter**）可使用代码修复批量添加 **`partial`**（支持“修复整个项目/解决方案”）。
+违反时会得到 **PSG0001–PSG0005、PSG0007–PSG0009**。在波浪线处 **Ctrl+.**（或 **Alt+Enter**）可使用代码修复批量添加 **`partial`**（支持“修复整个项目/解决方案”）。
 
 ---
 
@@ -79,7 +79,7 @@ public partial class MainViewModel : BindableBase
 - **.NET 10 SDK**
 - **Visual Studio 2022 17.13+**、**Rider**，或 **VS Code + C# Dev Kit**（需能打开 **`.slnx`**）
 
-消费 NuGet 包的应用项目**不必**与上述 SDK 完全一致，只需满足你自己的目标框架与 C# 语言版本（例如 partial property 需 C# 13+）。
+消费 NuGet 包的应用项目**不必**与上述 SDK 完全一致，只需满足你自己的目标框架与 C# 语言版本（已发布 0.8.2 请用字段或 C# 14 部分属性。本地新实现也支持稳定 C# 13 无初始化器的部分属性）。
 
 ---
 

@@ -6,6 +6,8 @@
 // more info in ThirdPartyNotices.txt in the root of the project.
 
 using System.Collections.Generic;
+using System.Collections.Immutable;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using System.Diagnostics.CodeAnalysis;
 
 using Microsoft.CodeAnalysis;
@@ -17,6 +19,65 @@ namespace Prism.SourceGenerators.Extensions;
 /// </summary>
 internal static class AttributeDataExtensions
 {
+    // Older compilers may bind an expanded params argument to an error or a
+    // primitive instead of an array while nameof refers to a generated member.
+    public static ImmutableArray<string> GetStringArguments(this AttributeData attribute)
+    {
+        var names = ImmutableArray.CreateBuilder<string>();
+        var syntax = (attribute.ApplicationSyntaxReference?.GetSyntax() as AttributeSyntax)?.ArgumentList;
+        var args = attribute.ConstructorArguments;
+        for (int i = 0; i < args.Length; i++)
+        {
+            var argument = args[i];
+            if (argument.Kind == TypedConstantKind.Array)
+            {
+                if (argument.IsNull) continue;
+                for (int j = 0; j < argument.Values.Length; j++)
+                    Add(argument.Values[j], i + j);
+            }
+            else
+            {
+                Add(argument, i);
+            }
+        }
+
+        // A failed params conversion may drop the trailing arguments altogether.
+        if (syntax != null && (args.IsEmpty || args[args.Length - 1].Kind != TypedConstantKind.Array))
+        {
+            for (int i = args.Length; i < syntax.Arguments.Count; i++)
+                Add(default, i);
+        }
+
+        return names.ToImmutable();
+
+        void Add(TypedConstant constant, int position)
+        {
+            if (constant.Kind == TypedConstantKind.Primitive && constant.Value is string text)
+            {
+                names.Add(text);
+                return;
+            }
+
+            if (syntax == null || position >= syntax.Arguments.Count) return;
+            var arg = syntax.Arguments[position];
+            if (arg.NameEquals != null) return;
+            if (arg.Expression is InvocationExpressionSyntax
+                {
+                    Expression: IdentifierNameSyntax { Identifier.ValueText: "nameof" },
+                    ArgumentList.Arguments.Count: 1
+                } call)
+            {
+                var expression = call.ArgumentList.Arguments[0].Expression;
+                if (expression is SimpleNameSyntax name) names.Add(name.Identifier.ValueText);
+                else if (expression is MemberAccessExpressionSyntax member) names.Add(member.Name.Identifier.ValueText);
+            }
+            else if (arg.Expression is LiteralExpressionSyntax { Token.Value: string literal })
+            {
+                names.Add(literal);
+            }
+        }
+    }
+
     /// <summary>
     /// Checks whether a given <see cref="AttributeData"/> instance contains a specified named argument.
     /// </summary>
@@ -66,6 +127,7 @@ internal static class AttributeDataExtensions
     public static bool TryGetConstructorArgument<T>(this AttributeData attributeData, int index, [NotNullWhen(true)] out T? result)
     {
         if (attributeData.ConstructorArguments.Length > index &&
+            attributeData.ConstructorArguments[index].Kind != TypedConstantKind.Array &&
             attributeData.ConstructorArguments[index].Value is T argument)
         {
             result = argument;
@@ -156,6 +218,7 @@ internal static class AttributeDataExtensions
                 if (constant.IsNull)
                 {
                     yield return null;
+                    continue;
                 }
 
                 if (constant.Kind == TypedConstantKind.Primitive &&

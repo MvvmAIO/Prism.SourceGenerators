@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFrameworks>net8.0;net10.0</TargetFrameworks>
+    <TargetFrameworks Condition="$([MSBuild]::IsOSPlatform('Windows'))">$(TargetFrameworks);net8.0-windows</TargetFrameworks>
+    <OutputType>Exe</OutputType>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <LangVersion>12.0</LangVersion>
+    <UseWPF Condition="'$(TargetFramework)' == 'net8.0-windows'">true</UseWPF>
+    <DefineConstants Condition="'$(TargetFramework)' == 'net8.0'">$(DefineConstants);PRISM8</DefineConstants>
+    <DefineConstants Condition="'$(MixedApi)' == 'true' and '$(TargetFramework)' == 'net10.0'">$(DefineConstants);MIXED</DefineConstants>
+    <DefineConstants Condition="'$(InvalidRegistrations)' == 'true'">$(DefineConstants);INVALID_REGISTRATIONS</DefineConstants>
+    <ErrorLog Condition="'$(InvalidRegistrations)' == 'true'">$(RegistrationLog)</ErrorLog>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../Prism.SourceGenerators.Core/Prism.SourceGenerators.Core.csproj" />
+    <ProjectReference Include="../../Prism.SourceGenerators.Roslyn5000/Prism.SourceGenerators.Roslyn5000.csproj"
+                      OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+    <PackageReference Include="Prism.DryIoc.Avalonia" Version="8.1.97.11073" Condition="'$(TargetFramework)' == 'net8.0'" />
+    <PackageReference Include="Prism.Avalonia" Version="8.1.97.11073"
+                      Condition="'$(MixedApi)' == 'true' and '$(TargetFramework)' == 'net10.0'" />
+    <!-- System.Windows.Extensions 4.7.0 would otherwise pull in GHSA-rxg9-xrhp-64gj. -->
+    <PackageReference Include="System.Drawing.Common" Version="4.7.2"
+                      Condition="'$(TargetFramework)' == 'net8.0' or ('$(MixedApi)' == 'true' and '$(TargetFramework)' == 'net10.0')" />
+    <PackageReference Include="Prism.Wpf" Version="9.0.537" Condition="'$(TargetFramework)' == 'net8.0-windows'" />
+    <PackageReference Include="Prism.Core" Version="9.0.537" Condition="'$(TargetFramework)' == 'net10.0'" />
+  </ItemGroup>
+</Project>

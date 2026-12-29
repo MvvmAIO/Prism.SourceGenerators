@@ -22,7 +22,7 @@ dotnet build Prism.SourceGenerators.slnx
 dotnet run --project build/_build.csproj -- --target Ci --configuration Release
 
 # 打 NuGet 包（版本号可按需修改）
-dotnet run --project build/_build.csproj -- --target Pack --configuration Release --version 0.2.0
+dotnet run --project build/_build.csproj -- --target Pack --configuration Release
 ```
 
 NuGet 发布说明见 [Trusted Publishing](../docs/PUBLISHING.md)。

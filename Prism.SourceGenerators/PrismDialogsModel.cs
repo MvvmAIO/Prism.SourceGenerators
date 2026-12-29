@@ -1,6 +1,4 @@
-using System;
 using Microsoft.CodeAnalysis;
-using Prism.SourceGenerators.Extensions;
 
 namespace Prism.SourceGenerators;
 
@@ -26,10 +24,6 @@ internal static class PrismDialogsModel
         return null;
     }
 
-    internal static bool CompilationHasDialogService(Compilation compilation) =>
-        compilation.GetTypeByMetadataName($"{Prism9DialogsNamespace}.IDialogService") is not null
-        || compilation.GetTypeByMetadataName($"{Prism8DialogsNamespace}.IDialogService") is not null;
-
     internal static bool UsesDialogCloseListener(Compilation compilation, string dialogsNamespace) =>
         compilation.GetTypeByMetadataName($"{dialogsNamespace}.DialogCloseListener") is not null;
 
@@ -52,46 +46,8 @@ internal static class PrismDialogsModel
         return false;
     }
 
-    internal static string? FindDialogServiceMemberName(Compilation compilation, INamedTypeSymbol typeSymbol)
-    {
-        INamedTypeSymbol? prism9DialogService =
-            compilation.GetTypeByMetadataName($"{Prism9DialogsNamespace}.IDialogService");
-        INamedTypeSymbol? prism8DialogService =
-            compilation.GetTypeByMetadataName($"{Prism8DialogsNamespace}.IDialogService");
-
-        foreach (ISymbol member in typeSymbol.GetAllMembers())
-        {
-            if (member is IFieldSymbol field && IsDialogService(field.Type, prism9DialogService, prism8DialogService))
-            {
-                return field.Name;
-            }
-
-            if (member is IPropertySymbol property && IsDialogService(property.Type, prism9DialogService, prism8DialogService))
-            {
-                return property.Name;
-            }
-        }
-
-        return null;
-    }
-
-    private static bool IsDialogService(
-        ITypeSymbol type,
-        INamedTypeSymbol? prism9DialogService,
-        INamedTypeSymbol? prism8DialogService)
-    {
-        if (prism9DialogService is not null && SymbolEqualityComparer.Default.Equals(type, prism9DialogService))
-        {
-            return true;
-        }
-
-        if (prism8DialogService is not null && SymbolEqualityComparer.Default.Equals(type, prism8DialogService))
-        {
-            return true;
-        }
-
-        string display = type.ToDisplayString();
-        return string.Equals(display, $"{Prism9DialogsNamespace}.IDialogService", StringComparison.Ordinal)
-            || string.Equals(display, $"{Prism8DialogsNamespace}.IDialogService", StringComparison.Ordinal);
-    }
+    internal static readonly DiagnosticDescriptor MissingApi = new(
+        "PSG7106", "Missing Prism dialog API",
+        "Reference a Prism package providing '{0}' to generate dialogs",
+        "Prism.SourceGenerators", DiagnosticSeverity.Error, true);
 }

@@ -101,7 +101,7 @@ public class NavigationDialogGeneratorTests
         GeneratedSource generated = Assert.Single(output.GeneratedSources.Where(s => s.HintName.EndsWith(".NavigationAware.g.cs")));
         Assert.Contains("TryGetValue", generated.Source);
         Assert.Contains("\"userId\"", generated.Source);
-        Assert.Contains("UserId = UserIdValue", generated.Source);
+        Assert.Contains("this.UserId = __parameter0", generated.Source);
         Assert.Contains("OnNavigatedToCore(navigationContext)", generated.Source);
     }
 
@@ -121,7 +121,7 @@ public class NavigationDialogGeneratorTests
         GeneratedSource generated = Assert.Single(output.GeneratedSources.Where(s => s.HintName.EndsWith(".NavigationAware.g.cs")));
         Assert.Contains("TryGetValue", generated.Source);
         Assert.Contains("\"UserName\"", generated.Source);
-        Assert.Contains("UserName = UserNameValue", generated.Source);
+        Assert.Contains("this.UserName = __parameter0", generated.Source);
     }
 
     [Fact]
@@ -164,7 +164,7 @@ public class NavigationDialogGeneratorTests
         GeneratedSource generated = Assert.Single(output.GeneratedSources.Where(s => s.HintName.EndsWith(".NavigationAware.g.cs")));
         Assert.Contains("TryGetValue", generated.Source);
         Assert.Contains("\"name\"", generated.Source);
-        Assert.Contains("UserName = UserNameValue", generated.Source);
+        Assert.Contains("this.UserName = __parameter0", generated.Source);
         Assert.DoesNotContain("\"userId\"", generated.Source);
     }
 
@@ -180,7 +180,7 @@ public class NavigationDialogGeneratorTests
                 [FromNavigationParameter("userId")]
                 public void DoSomething() { }
             }
-            """);
+            """, expectedCompilerErrors: ["CS0592"]);
 
         Assert.Contains(output.Diagnostics, d => d.Id == "PSG7006");
         Assert.DoesNotContain(output.GeneratedSources, s => s.HintName.EndsWith(".NavigationAware.g.cs"));
@@ -221,7 +221,7 @@ public class NavigationDialogGeneratorTests
         GeneratedSource generated = Assert.Single(output.GeneratedSources.Where(s => s.HintName.EndsWith(".DialogAware.g.cs")));
         Assert.Contains("TryGetValue", generated.Source);
         Assert.Contains("\"message\"", generated.Source);
-        Assert.Contains("Message = MessageValue", generated.Source);
+        Assert.Contains("this.Message = __parameter0", generated.Source);
         Assert.Contains("OnDialogOpenedCore(parameters)", generated.Source);
     }
 
@@ -241,7 +241,7 @@ public class NavigationDialogGeneratorTests
         GeneratedSource generated = Assert.Single(output.GeneratedSources.Where(s => s.HintName.EndsWith(".DialogAware.g.cs")));
         Assert.Contains("TryGetValue", generated.Source);
         Assert.Contains("\"Title\"", generated.Source);
-        Assert.Contains("Title = TitleValue", generated.Source);
+        Assert.Contains("this.Title = __parameter0", generated.Source);
     }
 
     [Fact]
@@ -276,7 +276,7 @@ public class NavigationDialogGeneratorTests
                 [FromDialogParameter("message")]
                 public void DoSomething() { }
             }
-            """);
+            """, expectedCompilerErrors: ["CS0592"]);
 
         Assert.Contains(output.Diagnostics, d => d.Id == "PSG7103");
         Assert.DoesNotContain(output.GeneratedSources, s => s.HintName.EndsWith(".DialogAware.g.cs"));

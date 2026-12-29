@@ -2,39 +2,45 @@
 
 ## 概述
 
-`RegionNavigationGenerator` 处理 `[NavigateCommand]` 与 `[NavigateOnChanged]`。
-
-## 实现概览
-
-- `RegionNavigationGenerator.cs`、`RegionNavigationSyntax.cs`、`RegionNavigationMetadataExtractor.cs`
-- `IRegionManager` 解析：字段、属性、主构造函数参数
-- `NavigateOnChanged` 挂钩 `ObservableProperty` setter 末尾
+`RegionNavigationGenerator` 处理 `[NavigateCommand]` 和 `[NavigateOnChanged]`。它调用区域管理器，不使用 MAUI 的 `INavigationService`。
 
 ## API 与契约
 
-| 特性 | 说明 |
-|------|------|
-| `[NavigateCommand(Region, Target)]` | 生成 `DelegateCommand`，调用 `IRegionManager.RequestNavigate`；命令名遵循共享 Command Naming（剥 `Async` 后追加 `Command`） |
-| `[NavigateOnChanged(TargetMember = ...)]` | 与 `[ObservableProperty]` 联用；值变化时导航 |
+```csharp
+using Prism.Mvvm;
+using Prism.Navigation.Regions;
+using Prism.SourceGenerators;
 
-依赖类型上可访问的 `IRegionManager`（字段、属性或构造函数注入）。
+public record Page(string Key);
+public record Choice(Page? Child);
 
-### 诊断
+public partial class Shell(IRegionManager manager) : BindableBase
+{
+    [NavigateCommand(Region = "R", Target = "T")]
+    private void GoAsync() { }
+
+    [ObservableProperty]
+    [NavigateOnChanged(Region = "R", TargetMember = "Child.Key")]
+    private Choice? _selected;
+}
+```
+
+- 上例使用 Prism 9 和 C# 12。Prism 8 需引用平台包并改用 `Prism.Regions`。`GoCommand` 为同步 `DelegateCommand`，直接调用导航服务，标记方法体不会执行。默认名称去掉末尾的 `Async` 再追加 `Command`，支持显式 `CommandName`。
+- `PrismServiceLookup` 从可访问的字段、带可见 getter 的属性和主构造函数参数解析 `IRegionManager`，支持 `RegionManagerMember`。Prism 9 的双参数导航扩展使用完全限定名。命令生成不依赖 `INavigationAware`。
+- `TargetMember` 相对于新值求值。单成员可写 `nameof(Page.Key)`，多段使用 `"Child.Key"`。生成前检查各段可读性，目标应为 `string` 或 `System.Uri`。新值、中间成员或最终目标为 null 时跳过导航。
+- `NavigateOnChanged` 与 `ObservableProperty` 作用于同一字段或分部属性。`OnSelectedChanged` 在 `SetProperty` 更新值后执行，随后仍可能发生属性通知、依赖属性通知和命令刷新。此特性占用单参数 `OnSelectedChanged` 的实现。
+
+## 诊断
 
 | ID | 范围 |
 |----|------|
-| PSG7001 | 缺少 `IRegionManager` |
-| PSG7002–7005 | Region / Target / NavigateOnChanged 规则 |
-
-### 不变量
-
-1. 仅区域导航（Region-first）；非 MAUI `INavigationService`。
-2. 诊断使用 **PSG7xxx**。
-
-### 不在范围内
-
-- Region 名称常量生成（ROADMAP F2）。
+| PSG1003 | 命令名称无效或冲突 |
+| PSG7001 | 找不到指定的或可用的区域管理器 |
+| PSG7002–7005 | Region、Target、ObservableProperty、TargetMember 要求 |
+| PSG7009 | 缺少所需区域 API |
+| PSG7010 | 目标路径不可读或结果类型无效 |
 
 ## 参考
 
-- `RegionNavigationGeneratorTests.cs`
+- `RegionNavigationGeneratorTests.cs`、`UiRegressionTests.cs`
+- `tests/PrismContracts/verify.ps1` 检查真实 Prism 接口的参数、清空选择和通知顺序。

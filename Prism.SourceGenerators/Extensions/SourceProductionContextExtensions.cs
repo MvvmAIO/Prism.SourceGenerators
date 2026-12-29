@@ -22,13 +22,27 @@ internal static class SourceProductionContextExtensions
     /// <param name="compilationUnit">The <see cref="CompilationUnitSyntax"/> instance representing the syntax tree to add.</param>
     public static void AddSource(this SourceProductionContext context, string name, CompilationUnitSyntax compilationUnit)
     {
-#if !ROSLYN_4_3_1_OR_GREATER
-        // We're fine with the extra allocation in the few cases where adjusting the filename is necessary.
-        // This will only ever be done when code generation is executed again anyway, which is a slow path.
-        name = name.Replace('+', '.').Replace('`', '_');
-#endif
-        
-        // Add the UTF8 text for the input compilation unit
-        context.AddSource(name, compilationUnit.GetText(Encoding.UTF8));
+        // Roslyn compares hints case-insensitively. Preserve the readable suffix
+        // and encode uppercase positions, nesting, arity and Unicode separately.
+        var prefix = new StringBuilder();
+        var suffix = new StringBuilder(name.Length);
+        for (int i = 0; i < name.Length; i++)
+        {
+            char c = name[i];
+            if (c is >= 'A' and <= 'Z' or >= 'a' and <= 'z' or >= '0' and <= '9' or '_' or '.')
+            {
+                if (c is >= 'A' and <= 'Z')
+                    prefix.Append(i.ToString(System.Globalization.CultureInfo.InvariantCulture)).Append('_');
+                suffix.Append(c);
+            }
+            else
+            {
+                prefix.Append(i.ToString(System.Globalization.CultureInfo.InvariantCulture))
+                    .Append('x').Append(((int)c).ToString("X4", System.Globalization.CultureInfo.InvariantCulture)).Append('_');
+                suffix.Append('_');
+            }
+        }
+
+        context.AddSource(prefix.Append('.').Append(suffix).ToString(), compilationUnit.GetText(Encoding.UTF8));
     }
 }

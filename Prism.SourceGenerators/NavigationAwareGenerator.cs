@@ -19,7 +19,7 @@ public sealed class NavigationAwareGenerator : IIncrementalGenerator
             context.SyntaxProvider
                 .ForAttributeWithMetadataName(
                     NavigationAwareMetadataExtractor.NavigationAwareAttributeMetadataName,
-                    static (node, _) => node is ClassDeclarationSyntax,
+                    static (node, _) => node is ClassDeclarationSyntax or RecordDeclarationSyntax,
                     static (ctx, token) => NavigationAwareMetadataExtractor.ExtractGenerationInfo(ctx, token));
 
         context.RegisterSourceOutput(

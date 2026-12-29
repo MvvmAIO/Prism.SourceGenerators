@@ -74,12 +74,13 @@ internal static class PropertyChangingSyntax
         return ImmutableArray.Create(members);
     }
 
-    public static CompilationUnitSyntax CreateCompilationUnit(HierarchyInfo hierarchy)
+    public static CompilationUnitSyntax CreateCompilationUnit(HierarchyInfo hierarchy, NotificationMembers members)
     {
         BaseListSyntax baseList = BaseList(
             SingletonSeparatedList<BaseTypeSyntax>(
                 SimpleBaseType(ParseTypeName("global::System.ComponentModel.INotifyPropertyChanging"))));
 
-        return hierarchy.GetCompilationUnit((hierarchy.SupportsCSharp8 ? NullableMembers : LegacyMembers).Value, baseList);
+        return hierarchy.GetCompilationUnit(
+            BindableBaseSyntax.SelectMembers((hierarchy.SupportsCSharp8 ? NullableMembers : LegacyMembers).Value, members), baseList);
     }
 }

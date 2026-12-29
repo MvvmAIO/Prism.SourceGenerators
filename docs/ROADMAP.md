@@ -2,7 +2,7 @@
 
 功能与工程 backlog。生成器 API、诊断与实现契约见对应 [Design Doc](design/README.md)；开发规范见 [`../AGENTS.md`](../AGENTS.md)。
 
-当前稳定版：**0.8.1**。诊断 ID 前缀 **PSG**；已发布 ID 不复用。
+当前稳定版：[**0.8.2**](https://github.com/MvvmAIO/Prism.SourceGenerators/releases/tag/v0.8.2)。诊断 ID 前缀 **PSG**；已发布 ID 不复用。
 
 ---
 
@@ -19,13 +19,13 @@
 
 ---
 
-## F1 — 发版与文档同步（近期）
+## F1 — 发版与文档同步（已完成）
 
 | 项 | 说明 | 状态 |
 |----|------|------|
-| GitHub Release v0.8.1 | tag 已有，Release 待创建 | [ ] |
-| Docs 站 getting-started 版本号 | 仍为 0.6.0，需升至 0.8.1 | [ ] |
-| Docs 站历史页面状态更新 | P4 已实现，页面仍标 deferred | [ ] |
+| GitHub Release | v0.8.1、v0.8.2 均已发布 | [x] |
+| Docs 站 getting-started 版本号 | 0.8.1 安装示例已同步（[Docs #7](https://github.com/MvvmAIO/Prism.SourceGenerators.Docs/pull/7)） | [x] |
+| Docs 站历史页面状态更新 | P4 已标明在 0.8.0 / 0.8.1 实现，其余候选仍为 deferred | [x] |
 | 本仓库 `docs/` 文档体系精简 | Design Doc 合并契约，移除重复流程文档 | [x] |
 
 ---

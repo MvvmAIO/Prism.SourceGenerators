@@ -284,7 +284,8 @@ public sealed class RegistrationGeneratorTests
         const string source = """
             namespace Demo
             {
-                public sealed partial class DlgVm { }
+                [Prism.SourceGenerators.DialogAware]
+                public sealed partial class DlgVm : Prism.Mvvm.BindableBase { }
 
                 [Prism.SourceGenerators.RegisterDialog(ViewModelType = typeof(Demo.DlgVm), Name = "dlg")]
                 public sealed partial class DlgView { }
@@ -306,7 +307,8 @@ public sealed class RegistrationGeneratorTests
         const string source = """
             namespace Demo
             {
-                public sealed partial class AlertVm { }
+                [Prism.SourceGenerators.DialogAware]
+                public sealed partial class AlertVm : Prism.Mvvm.BindableBase { }
 
                 [Prism.SourceGenerators.RegisterDialog<Demo.AlertVm>(Name = "alert")]
                 public sealed partial class AlertView { }
@@ -329,7 +331,7 @@ public sealed class RegistrationGeneratorTests
             namespace Demo
             {
                 [Prism.SourceGenerators.RegisterDialogWindow(Name = "host")]
-                public sealed partial class HostWindow { }
+                public sealed partial class HostWindow : Prism.Services.Dialogs.IDialogWindow { }
             }
             """;
 
@@ -502,6 +504,93 @@ public sealed class RegistrationGeneratorTests
         Assert.Contains("if (!containerRegistry.IsRegistered(typeof(global::Demo.IDateTimeProvider)))", reg.Source);
         Assert.Contains("containerRegistry.RegisterSingleton<global::Demo.IDateTimeProvider, global::Demo.SystemDateTimeProvider>();", reg.Source);
         Assert.DoesNotContain("TryRegister", reg.Source);
+    }
+
+    [Fact]
+    public void Invalid_registrations_are_reported_once_on_the_attribute_without_losing_valid_registrations()
+    {
+        const string source = """
+            [RegisterScoped(Name = "blue")]
+            [RegisterScoped<System.IDisposable>(Name = "alsoBlue")]
+            public class Scoped : System.IDisposable { public void Dispose() { } }
+            [Register(ServiceType = typeof(System.IDisposable), Name = "bad")]
+            [RegisterSingleton<System.IDisposable>]
+            [RegisterDialog(ViewModelType = null!)]
+            [RegisterForNavigation]
+            [RegisterDialog<Plain>]
+            [RegisterDialogWindow]
+            public class Plain { }
+            [Register]
+            public class Good { }
+            """;
+        var result = GeneratorTestHarness.Run(source);
+        var diagnostics = result.Diagnostics.OrderBy(d => d.Location.SourceSpan.Start).ToArray();
+        Assert.Equal(new[] { "PSG4003", "PSG4003", "PSG4001", "PSG4001", "PSG4002", "PSG4008", "PSG4006", "PSG4006" },
+            diagnostics.Select(d => d.Id));
+        Assert.All(diagnostics, d =>
+        {
+            Assert.StartsWith("Register", d.Location.SourceTree!.GetText(TestContext.Current.CancellationToken).ToString(d.Location.SourceSpan));
+            Assert.Equal(d.Id is "PSG4001" or "PSG4002" ? DiagnosticSeverity.Warning : DiagnosticSeverity.Error, d.Severity);
+        });
+        var registration = Assert.Single(result.GeneratedSources).Source;
+        Assert.Contains(".Register<global::Good>()", registration);
+        Assert.DoesNotContain("Plain", registration);
+        Assert.DoesNotContain("Scoped", registration);
+    }
+
+    [Fact]
+    public void Unresolved_view_model_gets_a_single_warning_at_the_bad_attribute()
+    {
+        var result = GeneratorTestHarness.Run("""
+            [RegisterForNavigation(ViewModelType = typeof(Unknown))]
+            public class Page { }
+            [Register] public class Good { }
+            """, expectedCompilerErrors: ["CS0246"]);
+        var warning = Assert.Single(result.Diagnostics.Where(d => d.Id == "PSG4002"));
+        Assert.Equal(DiagnosticSeverity.Warning, warning.Severity);
+        Assert.Contains("Page", warning.GetMessage());
+        Assert.DoesNotContain("Page", Assert.Single(result.GeneratedSources).Source);
+    }
+
+    [Fact]
+    public void Duplicate_default_view_keys_report_both_sites_and_keep_distinct_explicit_keys()
+    {
+        var output = GeneratorTestHarness.Run("""
+            public class Vm { }
+            namespace A { [RegisterForNavigation<Vm>, RegisterForNavigation<Vm>(Name="a")] public class Page { } }
+            namespace B { [RegisterForNavigation<Vm>, RegisterForNavigation<Vm>(Name="b")] public class Page { } }
+            """);
+        Assert.Equal(2, output.Diagnostics.Count(d => d.Id == "PSG4004"));
+        Assert.Equal(2, output.Diagnostics.Select(d => d.Location.SourceSpan.Start).Distinct().Count());
+        var registration = Assert.Single(output.GeneratedSources).Source;
+        Assert.Equal(2, CountOccurrences(registration, ".RegisterForNavigation<"));
+        Assert.Contains(">(\"a\");", registration);
+        Assert.Contains(">(\"b\");", registration);
+        Assert.DoesNotContain(">(\"Page\")", registration);
+    }
+
+    [Fact]
+    public void Open_generic_and_nested_registrations_are_rejected_locally()
+    {
+        var output = GeneratorTestHarness.Run("""
+            [Register] public class Outer<T> { [Register] public class Inner { } }
+            [Register] public class Good { }
+            """);
+        Assert.Equal(2, output.Diagnostics.Count(d => d.Id == "PSG4005"));
+        Assert.DoesNotContain("Outer", Assert.Single(output.GeneratedSources).Source);
+    }
+
+    [Fact]
+    public void Conditional_named_registration_checks_the_same_escaped_name()
+    {
+        var output = GeneratorTestHarness.Run("""
+            [Register(Name = "a\n\"b\\c", IfNotRegistered = true)]
+            public class Service { }
+            """);
+        Assert.Empty(output.Diagnostics);
+        var registration = Assert.Single(output.GeneratedSources).Source;
+        Assert.Contains("""IsRegistered(typeof(global::Service), "a\n\"b\\c")""", registration);
+        Assert.Equal(2, CountOccurrences(registration, """"a\n\"b\\c""""));
     }
 
     private static int CountOccurrences(string text, string pattern)

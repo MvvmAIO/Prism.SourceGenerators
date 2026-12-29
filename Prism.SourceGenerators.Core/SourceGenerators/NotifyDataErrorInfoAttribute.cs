@@ -7,11 +7,11 @@ namespace Prism.SourceGenerators;
 /// (e.g. <c>[Required]</c>, <c>[MinLength]</c>).
 /// <para>
 /// When this attribute is used, the generated property setter will also call
-/// <c>ValidateProperty(value, nameof(Property))</c> after setting the value.
+/// <c>ValidateProperty((object?)this.Property, nameof(Property))</c> after a successful write and before explicit command refreshes.
 /// </para>
 /// <para>
-/// This attribute can also be used on a class, which will enable the validation on all generated
-/// properties contained in it.
+/// This attribute can also be used on a class, which will enable the validation on generated properties with public getters
+/// declared by that class. Derived classes opt in separately.
 /// </para>
 /// <para>
 /// Alternatively, apply <see cref="BindableValidatorAttribute"/> to a partial class so the generator supplies

@@ -27,7 +27,7 @@ public sealed class ValidationTests
         GeneratedSource propertySource = Assert.Single(
             output.GeneratedSources.Where(s => s.HintName.EndsWith(".Name.g.cs")));
 
-        Assert.Contains("ValidateProperty(value, nameof(Name));", propertySource.Source);
+        Assert.Contains("ValidateProperty((object? )this.Name, nameof(Name));", propertySource.Source);
         Assert.DoesNotContain("PSG5001", output.Diagnostics.Select(d => d.Id).ToArray());
     }
 
@@ -50,7 +50,7 @@ public sealed class ValidationTests
         GeneratedSource propertySource = Assert.Single(
             output.GeneratedSources.Where(s => s.HintName.EndsWith(".Name.g.cs")));
 
-        Assert.Contains("ValidateProperty(value, nameof(Name));", propertySource.Source);
+        Assert.Contains("ValidateProperty((object? )this.Name, nameof(Name));", propertySource.Source);
     }
 
     [Fact]
@@ -77,8 +77,8 @@ public sealed class ValidationTests
         GeneratedSource lastNameSource = Assert.Single(
             output.GeneratedSources.Where(s => s.HintName.EndsWith(".LastName.g.cs")));
 
-        Assert.Contains("ValidateProperty(value, nameof(FirstName));", firstNameSource.Source);
-        Assert.Contains("ValidateProperty(value, nameof(LastName));", lastNameSource.Source);
+        Assert.Contains("ValidateProperty((object? )this.FirstName, nameof(FirstName));", firstNameSource.Source);
+        Assert.Contains("ValidateProperty((object? )this.LastName, nameof(LastName));", lastNameSource.Source);
     }
 
     [Fact]
@@ -206,7 +206,7 @@ public sealed class ValidationTests
         GeneratedSource propertySource = Assert.Single(
             output.GeneratedSources.Where(s => s.HintName.EndsWith(".FirstName.g.cs")));
 
-        Assert.Contains("ValidateProperty(value, nameof(FirstName));", propertySource.Source);
+        Assert.Contains("ValidateProperty((object? )this.FirstName, nameof(FirstName));", propertySource.Source);
         Assert.Contains("RaisePropertyChanged(nameof(FullName));", propertySource.Source);
     }
 
@@ -259,8 +259,8 @@ public sealed class ValidationTests
         GeneratedSource lastNameSource = Assert.Single(
             output.GeneratedSources.Where(s => s.HintName.EndsWith(".LastName.g.cs")));
 
-        Assert.Contains("ValidateProperty(value, nameof(FirstName));", firstNameSource.Source);
-        Assert.Contains("ValidateProperty(value, nameof(LastName));", lastNameSource.Source);
+        Assert.Contains("ValidateProperty((object? )this.FirstName, nameof(FirstName));", firstNameSource.Source);
+        Assert.Contains("ValidateProperty((object? )this.LastName, nameof(LastName));", lastNameSource.Source);
 
         Assert.DoesNotContain(output.Diagnostics, d => d.Id == "PSG5001");
     }
@@ -291,7 +291,7 @@ public sealed class ValidationTests
     }
 
     [Fact]
-    public void NotifyDataErrorInfo_ValidateProperty_appears_after_command_notifications()
+    public void NotifyDataErrorInfo_ValidateProperty_appears_before_command_notifications()
     {
         const string source = """
             namespace Demo;
@@ -315,11 +315,11 @@ public sealed class ValidationTests
 
         string src = propertySource.Source;
         int commandIdx = src.IndexOf("RaiseCanExecuteChanged");
-        int validateIdx = src.IndexOf("ValidateProperty(value, nameof(Name))");
+        int validateIdx = src.IndexOf("ValidateProperty((object? )this.Name, nameof(Name))");
 
         Assert.True(commandIdx >= 0, "Expected RaiseCanExecuteChanged in generated source");
         Assert.True(validateIdx >= 0, "Expected ValidateProperty in generated source");
-        Assert.True(validateIdx > commandIdx, "ValidateProperty should appear after command notifications");
+        Assert.True(validateIdx < commandIdx, "ValidateProperty should appear before command notifications");
     }
 
     [Fact]
@@ -416,7 +416,7 @@ public sealed class ValidationTests
         GeneratedSource emailSource = Assert.Single(
             output.GeneratedSources.Where(s => s.HintName.EndsWith(".Email.g.cs")));
 
-        Assert.Contains("ValidateProperty(value, nameof(Email));", emailSource.Source);
+        Assert.Contains("ValidateProperty((object? )this.Email, nameof(Email));", emailSource.Source);
     }
 
     [Fact]
@@ -438,5 +438,25 @@ public sealed class ValidationTests
 
         Assert.DoesNotContain(output.GeneratedSources, s => s.HintName.EndsWith(".BindableBase.g.cs", StringComparison.Ordinal));
         Assert.Contains(output.GeneratedSources, s => s.HintName.EndsWith(".BindableValidator.g.cs", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("First", "Second")]
+    [InlineData("Second", "First")]
+    public void All_generated_command_names_are_valid_targets(string first, string second)
+    {
+        var output = GeneratorTestHarness.Run($$"""
+            [BindableBase] partial class Vm
+            {
+                [ObservableProperty, NotifyCanExecuteChangedFor(nameof(Second))]
+                int _count;
+
+                [AsyncDelegateCommand(CommandName = "{{first}}")]
+                [AsyncDelegateCommand(CommandName = "{{second}}")]
+                private System.Threading.Tasks.Task RunAsync() => System.Threading.Tasks.Task.CompletedTask;
+            }
+            """);
+        Assert.DoesNotContain(output.Diagnostics, d => d.Id == "PSG2005");
+        Assert.Contains(output.GeneratedSources, s => s.Source.Contains("Second?.RaiseCanExecuteChanged()"));
     }
 }

@@ -93,7 +93,7 @@ internal static class DelegateCommandSyntax
 
         bool hasFluentCalls = info.IsAsync && (
             info.EnableParallelExecution ||
-            info.CancelAfterMicroseconds is not null ||
+            info.CancelAfterTicks is not null ||
             info.CancellationTokenSourceFactory is not null ||
             info.Catch is not null);
 
@@ -109,9 +109,9 @@ internal static class DelegateCommandSyntax
                 fluentSb.Append("\n                .EnableParallelExecution()");
             }
 
-            if (info.CancelAfterMicroseconds is { } microseconds)
+            if (info.CancelAfterTicks is { } ticks)
             {
-                string timespan = $"global::System.TimeSpan.FromMicroseconds({microseconds})";
+                string timespan = $"global::System.TimeSpan.FromTicks({ticks.ToString(System.Globalization.CultureInfo.InvariantCulture)}L)";
                 fluentSb.Append($"\n                .CancelAfter({timespan})");
             }
 
@@ -145,18 +145,26 @@ internal static class DelegateCommandSyntax
 
     private static string GetAsyncCommandExecuteArgument(CommandGenerationInfo info)
     {
+        string parameterName = info.MethodName == "__p" ? "__arg" : "__p";
         if (info.WrapAsyncExecuteWithAwaitLambda)
         {
             return info.ParameterType is null
                 ? $"async () => await {info.MethodName}()"
-                : $"async (__p) => await {info.MethodName}(__p)";
+                : $"async ({parameterName}) => await {info.MethodName}({parameterName})";
         }
 
         if (info.WrapAsyncExecuteWithAsTask)
         {
             return info.ParameterType is null
                 ? $"() => {info.MethodName}().AsTask()"
-                : $"(__p) => {info.MethodName}(__p).AsTask()";
+                : $"({parameterName}) => {info.MethodName}({parameterName}).AsTask()";
+        }
+
+        if (info.IsOverloaded)
+        {
+            string parameter = info.ParameterType is null ? string.Empty : info.ParameterType + ", ";
+            string token = info.TakesCancellationToken ? "global::System.Threading.CancellationToken, " : string.Empty;
+            return $"(global::System.Func<{parameter}{token}global::System.Threading.Tasks.Task>){info.MethodName}";
         }
 
         return info.MethodName;

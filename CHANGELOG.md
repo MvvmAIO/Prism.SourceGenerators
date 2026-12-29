@@ -6,14 +6,29 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
-- Field-backed `[ObservableProperty]` and `[DelegateCommand]` now generate code that compiles with C# 7.3, including when using Prism 8 on .NET Framework 4.8 (#117).
+- Keep Core and Annotations in the runtime graph when repacking libraries. Respect explicit Core references, the analyzer switch and local analyzer projects. Pack actual target paths and use the requested product version across both packages.
+- Generate backing storage for stable C# 13 partial properties without initializers. Preserve accessor contracts and metadata, stop after rejected writes and validate the stored value before explicitly refreshing commands. Inline validation preserves existing base types.
+- Preserve independent output for split types, case-sensitive names, repeated notification targets and old Roslyn hosts. Fix reentrant error tracking, object-level validation and changing notifications across inheritance.
+- Resolve command overloads, distinguish token and timeout options, and observe asynchronous failures. Prism 8 commands now track active invocations through completion, including cooperative cancellation.
+- Check real Prism registration constraints and service capabilities. Preserve parameter keys, default windows and navigation paths. Support configurable navigation and dialog decisions and precise registration diagnostics.
+- Preserve sibling declarations, access, references and directives during safe IDE conversions. Fix All batches eligible fields. MakePartial also fixes containing types.
+- Produce one TRX per suite. Run tests before Pack and restrict badge updates to successful pushes to master.
+
 - **PSG7007 / PSG7104** — missing `[ObservableProperty]` on a `[FromNavigationParameter]` / `[FromDialogParameter]` member no longer suppresses the entire `[NavigationAware]` / `[DialogAware]` surface. The warning still omits that Parameter Binding; Error diagnostics (and non-partial) continue to block generation.
 - **PSG2005** — `[NotifyCanExecuteChangedFor]` now resolves commands generated from `*Async` execute methods (e.g. `SaveAsync` → `SaveCommand`) and honors an explicit `CommandName` on `[DelegateCommand]` / `[AsyncDelegateCommand]`.
 
 ### Changed
 
+- See [unreleased diagnostics](Prism.SourceGenerators/AnalyzerReleases.Unshipped.md) for PSG0009, PSG1003–1006, PSG4003–4008, PSG5002–5007, PSG7009–7011 and PSG7106–7107. Constrain generic command parameters to reference types where applicable. Navigation and dialog registrations share view keys. Named scoped registrations require a supported API. Use an unnamed registration when appropriate. For a C# 13 initializer use a field or move initialization to the constructor.
+- When upgrading libraries, remove legacy `PrivateAssets="all"` or `IncludeAssets` filters on the main package if consumers require Core. Keep the Prism 8 async command package separate.
 - **Parameter Binding** extract/emit logic is centralized in `ParameterBinding` (`ParameterBindingKind.Navigation` / `.Dialog`) shared by NavigationAware and DialogAware.
 - **Command Naming** — `NamingHelpers.GetCommandName` is the single rule for DelegateCommand, NavigateCommand, and ShowDialogCommand: strip a trailing `Async`, then always append `Command`. Region/Dialog methods previously named `FooAsync` generated `FooAsyncCommand`; they now generate `FooCommand` (breaking for those call sites).
+
+## [0.8.2] - 2026-11-27
+
+### Fixed
+
+- Field-backed `[ObservableProperty]` and `[DelegateCommand]` now generate code that compiles with C# 7.3, including when using Prism 8 on .NET Framework 4.8 (#117, #127). Generated command names are unchanged from 0.8.1.
 
 ## [0.8.1] - 2026-06-30
 

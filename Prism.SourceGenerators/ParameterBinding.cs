@@ -1,5 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.Threading;
+using Microsoft.CodeAnalysis.CSharp;
 using System.Linq;
 using System.Text;
 using Microsoft.CodeAnalysis;
@@ -52,18 +55,36 @@ internal static class ParameterBinding
 {
     private const string ObservablePropertyAttributeMetadataName = "Prism.SourceGenerators.ObservablePropertyAttribute";
 
+    private static readonly DiagnosticDescriptor Unwritable = new(
+        "PSG7011", "Cannot write parameter binding",
+        "The binding for '{0}' is hidden, inaccessible or unwritable from '{1}' and will be skipped",
+        "Prism.SourceGenerators", DiagnosticSeverity.Warning, true);
+
     /// <summary>
     /// Extracts typed Parameter Bindings for members annotated with the Kind's <c>From*</c> attribute.
     /// Warnings omit only the offending binding; Errors are returned for the caller to treat as blocking.
     /// </summary>
     internal static (EquatableArray<ParameterBindingInfo> Bindings, ImmutableArray<DiagnosticInfo> Diagnostics)
-        Extract(INamedTypeSymbol classSymbol, ParameterBindingKind kind)
+        Extract(INamedTypeSymbol classSymbol, ParameterBindingKind kind, Compilation compilation, CancellationToken token)
     {
         var bindingBuilder = ImmutableArray.CreateBuilder<ParameterBindingInfo>();
         var diagnosticBuilder = ImmutableArray.CreateBuilder<DiagnosticInfo>();
 
+        var owners = new Dictionary<string, INamedTypeSymbol>(StringComparer.Ordinal);
         foreach (ISymbol member in classSymbol.GetAllMembers())
         {
+            token.ThrowIfCancellationRequested();
+            // Walk from the most derived declaration outwards. Account for this
+            // round's generated property names as well as existing declarations.
+            var observable = member.GetAttributes().FirstOrDefault(static a =>
+                a.AttributeClass?.ToDisplayString() == ObservablePropertyAttributeMetadataName);
+            string propertyName = member is IFieldSymbol && observable is not null
+                ? NamingHelpers.GetPropertyNameFromField(member.Name) : member.Name;
+            if (!owners.TryGetValue(propertyName, out var owner))
+            {
+                owners.Add(propertyName, owner = member.ContainingType);
+            }
+            bool shadowed = !SymbolEqualityComparer.Default.Equals(owner, member.ContainingType);
             AttributeData? attr = null;
             foreach (AttributeData a in member.GetAttributes())
             {
@@ -89,7 +110,7 @@ internal static class ParameterBinding
                 continue;
             }
 
-            if (!HasObservableProperty(member))
+            if (observable is null)
             {
                 diagnosticBuilder.Add(
                     DiagnosticInfo.Create(
@@ -99,28 +120,28 @@ internal static class ParameterBinding
                 continue;
             }
 
-            string? explicitKey = attr.TryGetNamedString("Key");
-            if (explicitKey is null && attr.TryGetConstructorArgument<string>(0, out string? constructorKey))
+            // The observable generator diagnoses invalid declarations. A second
+            // generator must never reference a property that will not be emitted.
+            if (!CanGenerate(member, compilation, token))
+                continue;
+
+            bool explicitName = attr.TryGetNamedArgument<string>("Key", out var explicitKey);
+            if (!explicitName && !attr.ConstructorArguments.IsEmpty)
             {
-                explicitKey = constructorKey;
+                explicitName = true;
+                attr.TryGetConstructorArgument<string>(0, out explicitKey);
             }
 
-            string propertyName;
-            string propertyType;
-
-            if (member is IFieldSymbol field)
+            if (member.IsStatic || shadowed || !IsWritable(member, observable, classSymbol, compilation))
             {
-                propertyName = NamingHelpers.GetPropertyNameFromField(field.Name);
-                propertyType = field.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
-            }
-            else
-            {
-                IPropertySymbol property = (IPropertySymbol)member;
-                propertyName = property.Name;
-                propertyType = property.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+                diagnosticBuilder.Add(DiagnosticInfo.Create(Unwritable, member, propertyName, classSymbol.Name));
+                continue;
             }
 
-            if (explicitKey is not null && string.IsNullOrWhiteSpace(explicitKey))
+            string propertyType = (member is IFieldSymbol f ? f.Type : ((IPropertySymbol)member).Type)
+                .ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+
+            if (explicitName && string.IsNullOrWhiteSpace(explicitKey))
             {
                 diagnosticBuilder.Add(
                     DiagnosticInfo.Create(
@@ -156,16 +177,51 @@ internal static class ParameterBinding
         }
 
         var sb = new StringBuilder();
-        foreach (ParameterBindingInfo binding in bindings)
+        for (int i = 0; i < bindings.Length; i++)
         {
-            sb.AppendLine($"    if ({parametersAccessExpression}.TryGetValue<{binding.PropertyType}>(\"{binding.ParameterKey}\", out var {binding.PropertyName}Value))");
-            sb.AppendLine($"        {binding.PropertyName} = {binding.PropertyName}Value;");
+            var binding = bindings[i];
+            string key = SymbolDisplay.FormatLiteral(binding.ParameterKey, quote: true);
+            string local = "__parameter" + i.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            string property = Escape(binding.PropertyName);
+            sb.AppendLine($"    if ({parametersAccessExpression}.TryGetValue<{binding.PropertyType}>({key}, out var {local}))");
+            sb.AppendLine($"        this.{property} = {local};");
         }
 
         return sb.ToString();
     }
 
-    private static bool HasObservableProperty(ISymbol symbol) =>
-        symbol.GetAttributes().Any(static a =>
-            a.AttributeClass?.ToDisplayString() == ObservablePropertyAttributeMetadataName);
+    internal static string Escape(string name) => ObservablePropertyGenerator.Escape(name);
+
+    internal static bool CanGenerate(ISymbol member, Compilation compilation, CancellationToken token) =>
+        member switch
+        {
+            IFieldSymbol field => ObservablePropertyGenerator.CanGenerateField(field, token, compilation),
+            IPropertySymbol property => property.DeclaringSyntaxReferences.IsEmpty ||
+                ObservablePropertyGenerator.CanImplementProperty(property, compilation, token),
+            _ => false
+        };
+
+    private static bool IsWritable(ISymbol member, AttributeData observable, INamedTypeSymbol within, Compilation compilation)
+    {
+        if (member is IPropertySymbol property)
+        {
+            return property.SetMethod is { IsInitOnly: false } setter &&
+                compilation.IsSymbolAccessibleWithin(setter, within);
+        }
+
+        if (SymbolEqualityComparer.Default.Equals(member.ContainingType, within))
+        {
+            return true;
+        }
+
+        var access = ObservablePropertyGenerator.ReadPropertyAccessFromObservablePropertyAttribute(observable);
+        return access switch
+        {
+            Accessibility.Private => false,
+            Accessibility.Internal or Accessibility.ProtectedAndInternal =>
+                SymbolEqualityComparer.Default.Equals(member.ContainingAssembly, within.ContainingAssembly) ||
+                member.ContainingAssembly.GivesAccessTo(within.ContainingAssembly),
+            _ => true
+        };
+    }
 }

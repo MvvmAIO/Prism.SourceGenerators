@@ -31,7 +31,11 @@ updates:
         patterns:
           - "Microsoft.NET.Test.Sdk"
           - "xunit*"
+      # Review major Verify upgrades separately (SponsorCheck and licensing).
+      verify-compatible:
+        patterns:
           - "Verify*"
+        update-types: ["minor", "patch"]
 
   # Workflow action bumps (checkout, setup-dotnet, …)
   - package-ecosystem: "github-actions"

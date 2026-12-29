@@ -1,6 +1,7 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Runtime.ExceptionServices;
 using System.Threading.Tasks;
 
 namespace Prism.Common;
@@ -42,7 +43,8 @@ public readonly struct MulticastExceptionHandler
         await HandleAsync(exception, parameter).ConfigureAwait(false);
 
     /// <summary>
-    /// Handles a specified exception asynchronously with a given optional parameter.
+    /// Runs callbacks in registration order, awaiting each before invoking the next one.
+    /// The first failing callback stops the sequence and faults the returned task.
     /// </summary>
     public async Task HandleAsync(Exception exception, object? parameter = null)
     {
@@ -64,12 +66,32 @@ public readonly struct MulticastExceptionHandler
             _ => throw new InvalidOperationException($"Handler of type {multicastDelegate.GetType().Name} is not supported", exception)
         };
 
-        object? result = invokeMethod.Invoke(multicastDelegate, arguments);
+        foreach (Delegate callback in multicastDelegate.GetInvocationList())
+        {
+            object? result;
+            try
+            {
+                result = invokeMethod.Invoke(callback, arguments);
+            }
+            catch (TargetInvocationException ex) when (ex.InnerException is not null)
+            {
+                ExceptionDispatchInfo.Capture(ex.InnerException).Throw();
+                throw;
+            }
 
-        if (result is Task task)
-            await task.ConfigureAwait(false);
-        else if (result is ValueTask valueTask)
-            await valueTask.ConfigureAwait(false);
+            if (result is Task task)
+                await task.ConfigureAwait(false);
+            else if (result is ValueTask valueTask)
+                await valueTask.ConfigureAwait(false);
+            else if (result is not null && result.GetType() is { IsGenericType: true } resultType
+                && resultType.GetGenericTypeDefinition() == typeof(ValueTask<>))
+            {
+                // A boxed ValueTask<T> cannot be cast to the non-generic ValueTask.
+                // Convert it once, preserving order and exceptions for every T.
+                var pending = (Task)resultType.GetMethod(nameof(ValueTask.AsTask))!.Invoke(result, null)!;
+                await pending.ConfigureAwait(false);
+            }
+        }
     }
 
     private MulticastDelegate? GetDelegate(Type? type)

@@ -14,7 +14,7 @@
 ## CI 狀態
 
 - 點擊上方工作流程可檢視最新建置狀態。
-- `Tests` 徽章會直接顯示最新通過 / 失敗 / 略過數量。
+- `Tests` 徽章顯示 master 最近一次成功執行的統計。
 - 執行結果亦會上傳 `test-results`（`.trx`）成品供檢視詳細測試報告。
 
 ## 文件說明（README、Wiki、文件網站）
@@ -45,13 +45,15 @@ Prism.Bcl.Commands/                            # MvvmAIO.Prism.Bcl.Commands（Pr
 
 為繼承自 `BindableBase` 的類別產生可觀察屬性。依 C# 語言版本支援兩種使用模式。
 
-#### 欄位目標（所有 C# 版本）
+#### 欄位目標 (C# 7.3+)
 
 在私有欄位上標註 `[ObservableProperty]`，產生呼叫 `SetProperty` 的屬性；**預設**產生 **`public`**。可透過 **`PropertyAccess`** 的位置參數或具名參數 `PropertyAccess = …` 指定為 `internal`、`protected`、`private`、`protected internal`、`private protected` 等。
 
 ```csharp
-// C# 12 或更早版本
+using Prism.Mvvm;
 using Prism.SourceGenerators;
+
+// C# 7.3+
 
 public partial class MainViewModel : BindableBase
 {
@@ -69,13 +71,17 @@ public partial class MainViewModel : BindableBase
 
 **部分屬性（partial property）**目標以屬性宣告上的存取修飾詞為準；`PropertyAccess` 會被忽略。
 
-#### 部分屬性目標（C# 13+ `field` 關鍵字）
+#### 部分屬性目標 (C# 13+)
 
-在 `partial` 屬性上標註 `[ObservableProperty]`，使用 `field` 關鍵字（半自動屬性）產生實作宣告。
+> 穩定 C# 13 的無初始設定式部分屬性支援尚未發行。使用 NuGet 0.8.2 時請選擇欄位模式，或以 C# 14 編譯部分屬性。
+
+穩定版 C# 13 使用產生的支援欄位。初始設定式需要 C# 14 或支援 `field` 的預覽編譯器，也可在建構函式賦值。
 
 ```csharp
-// C# 13+ / .NET 9+（需要 LangVersion 13.0+ 或 preview）
+using Prism.Mvvm;
 using Prism.SourceGenerators;
+
+// C# 14
 
 public partial class MainViewModel : BindableBase
 {
@@ -93,6 +99,10 @@ public partial class MainViewModel : BindableBase
 每個 `[ObservableProperty]` 都會產生四個 `partial` 方法宣告，可選擇性實作以回應變更。`OnXxxChanging` 掛鉤於寫入欄位**之前**觸發，`OnXxxChanged` 掛鉤於寫入**之後**觸發：
 
 ```csharp
+using System.Diagnostics;
+using Prism.Mvvm;
+using Prism.SourceGenerators;
+
 public partial class MainViewModel : BindableBase
 {
     [ObservableProperty]
@@ -123,6 +133,9 @@ public partial class MainViewModel : BindableBase
 搭配 `[ObservableProperty]` 使用，在被標註的屬性變更時自動為其他相依屬性觸發 `PropertyChanged`。
 
 ```csharp
+using Prism.Mvvm;
+using Prism.SourceGenerators;
+
 public partial class MainViewModel : BindableBase
 {
     [ObservableProperty]
@@ -144,6 +157,9 @@ public partial class MainViewModel : BindableBase
 搭配 `[ObservableProperty]` 使用，當被標註的屬性變更時自動呼叫指定命令的 `RaiseCanExecuteChanged()`。
 
 ```csharp
+using Prism.Mvvm;
+using Prism.SourceGenerators;
+
 public partial class EditorViewModel : BindableBase
 {
     [ObservableProperty]
@@ -164,11 +180,14 @@ public partial class EditorViewModel : BindableBase
 針對**欄位**目標，與欄位寫在同一特性清單中、**無目標**或 **`[property: …]`** 的特性會轉發至產生的屬性上（產生器自有特性 `[ObservableProperty]`、`[NotifyPropertyChangedFor]`、`[NotifyCanExecuteChangedFor]`、`[NotifyDataErrorInfo]` 會被過濾）。明確標記 **`[field: …]`** 的清單僅保留於支援欄位上。
 
 ```csharp
+using Prism.Mvvm;
+using Prism.SourceGenerators;
+
 public partial class Vm : BindableBase
 {
     [ObservableProperty]
     [System.ComponentModel.DataAnnotations.Required] // 轉發（驗證 / DataAnnotations）
-    [property: System.Text.Json.Serialization.JsonIgnore] // 轉發
+    [System.Text.Json.Serialization.JsonIgnore] // 轉發
     private string _password = "";
 }
 ```
@@ -181,9 +200,7 @@ public partial class Vm : BindableBase
 public string Password { get { ... } set { ... } }
 ```
 
-針對**部分屬性（partial property）**目標，繼承自 **`ValidationAttribute`** 的特性（如 `[Required]`、`[EmailAddress]`、`[Range]`）只會保留在**你撰寫的** partial 宣告上；產生器**不會**重複複製至實作 partial，讓 **`Validator`** / **`BindableValidator`** 仍只讀取到一份中繼資料，並避免 **CS0579** 特性重複錯誤。其他特性（如 `[JsonIgnore]`）仍會轉發至產生的實作宣告上。產生器自有特性會被過濾，轉發的特性均以完整限定型別名稱輸出，因此不依賴產生檔案中的 `using` 指示詞。
-
-> 轉發特性的引數運算式會按原樣輸出。若產生檔案無法看見 `using` 指示詞，請使用常值 / `nameof` / `typeof`，或在引數位置使用完整限定型別參考。
+部分屬性上的 `[Required]`、`[JsonIgnore]` 等標註只留在定義端。欄位標註僅在適用於屬性時轉送。儲存中繼資料使用 `[field: …]`。
 
 ### `[DelegateCommand]`
 
@@ -196,6 +213,8 @@ public string Password { get { ... } set { ... } }
 - **C# 13 及更早版本**：命令屬性使用傳統支援欄位
 
 ```csharp
+using System.Threading.Tasks;
+using Prism.Mvvm;
 using Prism.SourceGenerators;
 
 public partial class MainViewModel : BindableBase
@@ -206,7 +225,7 @@ public partial class MainViewModel : BindableBase
 
     // 產生：AsyncDelegateCommand LoadDataCommand
     [DelegateCommand]
-    private async Task LoadDataAsync() { /* ... */ }
+    private Task LoadDataAsync() => Task.CompletedTask;
 
     // 支援 CanExecute
     [DelegateCommand(CanExecute = nameof(CanSubmit))]
@@ -235,17 +254,20 @@ public DelegateCommand IncrementCommand => _incrementCommand ??= new DelegateCom
 在 Prism 9+ 上使用框架內建型別；在 Prism 8.1.97 上，請安裝 **`MvvmAIO.Prism.Bcl.Commands`** 以取得相同的鏈式設定：`EnableParallelExecution`、`CancelAfter`、`Catch`、`CancellationTokenSourceFactory`、`ObservesCanExecute`。
 
 ```csharp
+using System;
+using System.Threading.Tasks;
+using Prism.Mvvm;
 using Prism.SourceGenerators;
 
 public partial class MainViewModel : BindableBase
 {
     // 啟用平行執行
     [AsyncDelegateCommand(EnableParallelExecution = true)]
-    private async Task FetchDataAsync() { /* ... */ }
+    private Task FetchDataAsync() => Task.CompletedTask;
 
     // 錯誤處理 + CanExecute
     [AsyncDelegateCommand(CanExecute = nameof(CanSave), Catch = nameof(HandleError))]
-    private async Task SaveAsync() { /* ... */ }
+    private Task SaveAsync() => Task.CompletedTask;
 
     private bool CanSave() => true;
     private void HandleError(Exception ex) { /* ... */ }
@@ -258,6 +280,8 @@ public partial class MainViewModel : BindableBase
 同時支援 `[DelegateCommand]` 與 `[AsyncDelegateCommand]`。
 
 ```csharp
+using System.Threading.Tasks;
+using Prism.Mvvm;
 using Prism.SourceGenerators;
 
 public partial class MainViewModel : BindableBase
@@ -272,7 +296,12 @@ public partial class MainViewModel : BindableBase
     // 多個屬性
     [AsyncDelegateCommand(CanExecute = nameof(CanSave))]
     [ObservesProperty(nameof(Counter), nameof(IsActive))]
-    private async Task SaveAsync() { /* ... */ }
+    private Task SaveAsync() => Task.CompletedTask;
+
+    [ObservableProperty] private int _counter;
+    [ObservableProperty] private bool _isActive;
+    private bool CanSubmit() => IsValid;
+    private bool CanSave() => IsActive && Counter > 0;
 }
 ```
 
@@ -302,7 +331,7 @@ public partial class SimpleViewModel
 
 透過 `INotifyDataErrorInfo` 啟用屬性驗證支援。將 `[NotifyDataErrorInfo]` 套用至單一欄位 / 屬性（搭配 `[ObservableProperty]`），或套用至類別本身以啟用所有產生屬性的驗證。
 
-包含型別必須繼承自 `BindableValidator`，該類別提供 `INotifyDataErrorInfo` 實作、`ValidateProperty()`、`ValidateAllProperties()` 與 `ClearErrors()` 方法。
+繼承 `BindableValidator` 或標註 `[BindableValidator]`。已有基底類別時會保留並在本類別內實作 `INotifyDataErrorInfo`。類別層級的 `[NotifyDataErrorInfo]` 只套用至本類別宣告的屬性。
 
 ```csharp
 using System.ComponentModel.DataAnnotations;
@@ -324,11 +353,14 @@ public partial class RegistrationViewModel : BindableValidator
 }
 ```
 
-產生的 setter 會在設定值後自動呼叫 `ValidateProperty(value, nameof(Property))`。驗證錯誤依屬性追蹤，錯誤狀態變更時觸發 `ErrorsChanged` 事件。
+`SetProperty` 成功並通知相依屬性後，setter 驗證實際儲存值，再明確重新整理命令。
 
 類別層級套用會對所有 `[ObservableProperty]` 成員啟用驗證：
 
 ```csharp
+using System.ComponentModel.DataAnnotations;
+using Prism.SourceGenerators;
+
 [NotifyDataErrorInfo]
 public partial class FormViewModel : BindableValidator
 {
@@ -352,8 +384,15 @@ public partial class FormViewModel : BindableValidator
 | PSG0004 | 標註 `[BindableBase]` 的類別必須宣告為 `partial` |
 | PSG0005 | 標註 `[BindableValidator]` 的類別必須宣告為 `partial` |
 | PSG0006 | `[BindableValidator]` 僅支援 class，不支援 struct / interface |
+| PSG0007 | 標註 `[NavigationAware]` 的類別必須宣告為 `partial` |
+| PSG0008 | 標註 `[DialogAware]` 的類別必須宣告為 `partial` |
+| PSG0009 | 外層型別必須為 partial |
 | PSG1001 | `[DelegateCommand]` 方法簽章無效 |
 | PSG1002 | `[AsyncDelegateCommand]` 方法簽章無效 |
+| PSG1003 | 命令名稱無效或衝突 |
+| PSG1004 | 逾時或取消設定無效 |
+| PSG1005 | 同步命令參數不能用不可為 Null 的實值型別 |
+| PSG1006 | 同步命令的無條件約束泛型參數可能是不可為 Null 的實值型別 |
 | PSG2001 | 找不到 Catch 處理常式成員 |
 | PSG2002 | Catch 處理常式簽章不相容 |
 | PSG2003 | 找不到 CanExecute 成員 |
@@ -363,21 +402,39 @@ public partial class FormViewModel : BindableValidator
 | PSG3002 | 找不到 `AsyncDelegateCommand`；請安裝 **`MvvmAIO.Prism.Bcl.Commands`**（Prism.Core 8.1.97），或升級至 Prism 9+ |
 | PSG4001 | ServiceType 與實作型別不相容 |
 | PSG4002 | ViewModelType 無法解析 |
-| PSG5001 | `[NotifyDataErrorInfo]` 要求包含型別繼承自 `BindableValidator` |
-| PSG0007 | 標註 `[NavigationAware]` 的類別必須宣告為 `partial` |
-| PSG0008 | 標註 `[DialogAware]` 的類別必須宣告為 `partial` |
+| PSG4003 | 不支援具名 Scoped 註冊 |
+| PSG4004 | 導覽和對話檢視共用鍵衝突，或視窗鍵衝突 |
+| PSG4005 | 註冊型別未封閉或無法存取 |
+| PSG4006 | 對話方塊模型或視窗不符合 Prism 條件 |
+| PSG4007 | 缺少 Prism 註冊 API |
+| PSG4008 | 缺少必要的 ViewModelType |
+| PSG5001 | `[NotifyDataErrorInfo]` → `BindableValidator` / `[BindableValidator]` |
+| PSG5002 | 屬性宣告或語言版本不受支援 |
+| PSG5003 | 驗證需要公開 getter |
+| PSG5004 | 通知或驗證成員不相容 |
+| PSG5005 | 屬性名稱無效或衝突 |
+| PSG5006 | 相依屬性名稱無效 |
+| PSG5007 | 屬性標註無法轉送 |
+| PSG6001 | `[ObservableProperty]` → `partial` (C# 13+) |
 | PSG7001 | 找不到可存取的 `IRegionManager`（`[NavigateCommand]` / `[NavigateOnChanged]`） |
 | PSG7002–PSG7005 | `[NavigateCommand]` / `[NavigateOnChanged]` 特性驗證 |
 | PSG7006–PSG7008 | `[FromNavigationParameter]` — 目標無效、缺少 `[ObservableProperty]`、空白 Key |
+| PSG7009 | 缺少 Prism 導覽 API |
+| PSG7010 | 導覽目標路徑無效 |
+| PSG7011 | 參數繫結無法存取、被遮蔽或無法寫入 |
 | PSG7101–PSG7102 | `[ShowDialogCommand]` — 缺少 `IDialogService` 或對話框 `Name` |
 | PSG7103–PSG7105 | `[FromDialogParameter]` — 目標無效、缺少 `[ObservableProperty]`、空白 Key |
+| PSG7106 | 缺少 Prism 對話方塊 API |
+| PSG7107 | Prism 8 對話方塊的 Title 不相容 |
 
-> **快速修正：** PSG0001–PSG0005 皆提供 IDE 程式碼修正，可自動插入缺少的 `partial` 修飾詞（於波浪線處按 Ctrl+. / Alt+Enter，或使用「修正文件 / 專案 / 解決方案中的所有問題」批次套用）。
+> **快速修正：** PSG0001–PSG0005, PSG0007–PSG0009 皆提供 IDE 程式碼修正，可自動插入缺少的 `partial` 修飾詞（於波浪線處按 Ctrl+. / Alt+Enter，或使用「修正文件 / 專案 / 解決方案中的所有問題」批次套用）。
 
 ## 安裝
 
+安裝範例指定已發行的 0.8.2。[未發行的變更](CHANGELOG.md#unreleased) 需在本機建置。重新封裝類別庫時請保留主套件相依性，讓應用程式取得 Core。
+
 ```xml
-<PackageReference Include="MvvmAIO.Prism.SourceGenerators" Version="0.8.1" />
+<PackageReference Include="MvvmAIO.Prism.SourceGenerators" Version="0.8.2" />
 ```
 
 或：
@@ -407,12 +464,12 @@ dotnet build Prism.SourceGenerators.slnx
 dotnet run --project build/_build.csproj -- --target Ci --configuration Release
 
 # 封裝 NuGet 套件（可選覆寫版本號）
-dotnet run --project build/_build.csproj -- --target Pack --configuration Release --version 0.2.0
+dotnet run --project build/_build.csproj -- --target Pack --configuration Release
 ```
 
 NuGet 發布說明見 [Trusted Publishing](docs/PUBLISHING.md)。
 
 ## 需求
 
-- .NET 10 SDK
+- .NET 8 SDK + .NET 10 SDK
 - Visual Studio 2022 17.13+ / Rider / VS Code with C# Dev Kit（支援 `.slnx`）

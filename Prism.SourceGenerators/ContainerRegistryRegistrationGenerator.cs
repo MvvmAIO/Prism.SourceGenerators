@@ -2,12 +2,14 @@ using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
+using System.Threading;
+using Microsoft.CodeAnalysis.CSharp;
 using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Prism.SourceGenerators.Diagnostics;
 using Prism.SourceGenerators.Extensions;
-using Prism.SourceGenerators.Helpers;
+using Prism.SourceGenerators.Models;
 
 namespace Prism.SourceGenerators;
 
@@ -57,14 +59,39 @@ public sealed class ContainerRegistryRegistrationGenerator : IIncrementalGenerat
         "Prism.SourceGenerators.RegisterDialogWindowAttribute",
     };
 
+    private static readonly DiagnosticDescriptor NamedScoped = new(
+        "PSG4003", "Named scoped registration is unavailable",
+        "The Prism registry does not support scoped registration '{0}' by name. Omit Name or register it manually.",
+        "Prism.SourceGenerators", DiagnosticSeverity.Error, true);
+
+    private static readonly DiagnosticDescriptor DuplicateKey = new(
+        "PSG4004", "Duplicate registration key",
+        "The {0} key '{1}' is used more than once. Use distinct names.",
+        "Prism.SourceGenerators", DiagnosticSeverity.Error, true);
+
+    private static readonly DiagnosticDescriptor UnsupportedType = new(
+        "PSG4005", "Unsupported registration type",
+        "Registration type '{0}' must be a closed type accessible to the generated registration method",
+        "Prism.SourceGenerators", DiagnosticSeverity.Error, true);
+
+    private static readonly DiagnosticDescriptor MissingConstraint = new(
+        "PSG4006", "Incompatible dialog registration",
+        "The type '{0}' must implement '{1}' for this registration",
+        "Prism.SourceGenerators", DiagnosticSeverity.Error, true);
+
+    private static readonly DiagnosticDescriptor MissingRegistry = new(
+        "PSG4007", "Prism registration API unavailable",
+        "Reference a Prism package providing '{0}' to generate this registration",
+        "Prism.SourceGenerators", DiagnosticSeverity.Error, true);
+
+    private static readonly DiagnosticDescriptor MissingViewModel = new(
+        "PSG4008", "Required view model is missing",
+        "Specify ViewModelType on '{0}' or use the generic registration attribute",
+        "Prism.SourceGenerators", DiagnosticSeverity.Error, true);
+
     public void Initialize(IncrementalGeneratorInitializationContext context)
     {
-        // Use ForAttributeWithMetadataName for targeted incremental attribute lookup.
-        // Each attribute metadata name gets its own provider; results are merged into a
-        // single ImmutableArray<RegistrationStatement> for deterministic source emission.
-        IncrementalValueProvider<ImmutableArray<RegistrationStatement>> combined =
-            CreateAttributeProvider(context, AttributeMetadataNames[0]).Collect();
-
+        var combined = CreateAttributeProvider(context, AttributeMetadataNames[0]).Collect();
         for (int i = 1; i < AttributeMetadataNames.Length; i++)
         {
             combined = combined
@@ -72,608 +99,367 @@ public sealed class ContainerRegistryRegistrationGenerator : IIncrementalGenerat
                 .Select(static (pair, _) => pair.Left.AddRange(pair.Right));
         }
 
-        context.RegisterSourceOutput(combined, static (spc, statements) =>
-        {
-            if (statements.IsDefaultOrEmpty)
-            {
-                return;
-            }
+        var module = context.CompilationProvider.Select(static (compilation, _) => (
+            Name: EncodeModuleName(compilation.AssemblyName ?? "Assembly"),
+            HasImportedRegistrations: compilation.SourceModule.ReferencedAssemblySymbols.Any(
+                static a => a.GetTypeByMetadataName("Prism.SourceGenerators.PrismRegistrationExtensions") is not null)));
 
-            spc.AddSource("PrismRegistrationExtensions.g.cs", BuildSource(statements));
+        context.RegisterSourceOutput(combined.Combine(module), static (spc, input) =>
+        {
+            if (!input.Left.IsDefaultOrEmpty)
+            {
+                Emit(spc, input.Left, input.Right.Name, input.Right.HasImportedRegistrations);
+            }
         });
     }
 
-    private static IncrementalValuesProvider<RegistrationStatement> CreateAttributeProvider(
-        IncrementalGeneratorInitializationContext context,
-        string metadataName)
-    {
-        return context.SyntaxProvider
-            .ForAttributeWithMetadataName(
-                metadataName,
-                static (node, _) => node is ClassDeclarationSyntax,
-                (ctx, ct) => ExtractFromAttributeContext(ctx, metadataName))
-            .SelectMany(static (arr, _) => arr);
-    }
+    private static IncrementalValuesProvider<Registration> CreateAttributeProvider(
+        IncrementalGeneratorInitializationContext context, string metadataName) =>
+        context.SyntaxProvider.ForAttributeWithMetadataName(
+            metadataName,
+            static (node, _) => node is ClassDeclarationSyntax or RecordDeclarationSyntax,
+            (ctx, ct) => Extract(ctx, metadataName, ct))
+            .SelectMany(static (items, _) => items);
 
-    private static ImmutableArray<RegistrationStatement> ExtractFromAttributeContext(
-        GeneratorAttributeSyntaxContext ctx,
-        string triggeringMetadataName)
+    private static ImmutableArray<Registration> Extract(
+        GeneratorAttributeSyntaxContext context, string metadataName, CancellationToken token)
     {
-        if (ctx.TargetSymbol is not INamedTypeSymbol typeSymbol)
+        if (context.TargetSymbol is not INamedTypeSymbol { TypeKind: TypeKind.Class } type)
         {
-            return ImmutableArray<RegistrationStatement>.Empty;
+            return ImmutableArray<Registration>.Empty;
         }
 
-        using ImmutableArrayBuilder<RegistrationStatement> builder =
-            ImmutableArrayBuilder<RegistrationStatement>.Rent();
-
-        // Only process attributes matching the specific metadata name that triggered
-        // this provider. We iterate typeSymbol.GetAttributes() (instead of ctx.Attributes)
-        // because the Roslyn 4.0 polyfill only returns the first matching attribute in
-        // ctx.Attributes, missing additional instances for AllowMultiple attributes.
-        foreach (AttributeData attribute in typeSymbol.GetAttributes())
+        var builder = ImmutableArray.CreateBuilder<Registration>();
+        foreach (var attribute in context.Attributes)
         {
-            if (attribute.AttributeClass is not { } attributeClass)
+            token.ThrowIfCancellationRequested();
+            // A symbol includes attributes from every partial declaration, even in another tree.
+            if (attribute.ApplicationSyntaxReference is not { } reference ||
+                reference.SyntaxTree != context.TargetNode.SyntaxTree ||
+                !context.TargetNode.Span.Contains(reference.Span) ||
+                attribute.AttributeClass?.GetFullyQualifiedMetadataName() != metadataName)
             {
                 continue;
             }
 
-            string meta = attributeClass.GetFullyQualifiedMetadataName();
-            if (!string.Equals(meta, triggeringMetadataName, StringComparison.Ordinal))
-            {
-                continue;
-            }
-
-            if (TryExtractRegistration(typeSymbol, attribute, attributeClass, meta, out RegistrationStatement? statement)
-                && statement is not null)
-            {
-                builder.Add(statement.Value);
-            }
+            builder.Add(CreateRegistration(context.SemanticModel.Compilation, type, attribute,
+                reference.GetSyntax(token), token));
         }
 
         return builder.ToImmutable();
     }
 
-    private static bool IsKnownRegistrationAttribute(string metadataName)
+    private static Registration CreateRegistration(
+        Compilation compilation, INamedTypeSymbol implementation, AttributeData attribute,
+        SyntaxNode origin, CancellationToken token)
     {
-        for (int i = 0; i < AttributeMetadataNames.Length; i++)
+        Registration Invalid(DiagnosticDescriptor descriptor, params string[] args) =>
+            new(Error: DiagnosticInfo.Create(descriptor, origin, args));
+
+        string type = TypeFq(implementation);
+        INamedTypeSymbol attributeClass = attribute.AttributeClass!;
+        string kind = attributeClass.Name;
+        string? name = NamedValue(attribute, "Name") as string;
+        if (string.IsNullOrEmpty(name))
         {
-            if (string.Equals(metadataName, AttributeMetadataNames[i], StringComparison.Ordinal))
+            name = null;
+        }
+
+        if (!IsUsable(implementation, compilation, token) || implementation.IsStatic)
+        {
+            return Invalid(UnsupportedType, type);
+        }
+
+        bool window = kind == "RegisterDialogWindowAttribute";
+        bool dialog = kind == "RegisterDialogAttribute";
+        bool navigation = kind == "RegisterForNavigationAttribute";
+        ITypeSymbol? other = attributeClass.TypeArguments.FirstOrDefault() ??
+            NamedValue(attribute, dialog || navigation ? "ViewModelType" : "ServiceType") as ITypeSymbol;
+
+        if ((dialog || navigation) && !attributeClass.IsGenericType &&
+            !attribute.NamedArguments.Any(static arg => arg.Key == "ViewModelType"))
+        {
+            return Invalid(MissingViewModel, type);
+        }
+        if ((dialog || navigation) && (other is not INamedTypeSymbol || other.TypeKind == TypeKind.Error))
+        {
+            return Invalid(DiagnosticDescriptors.ViewModelTypeNotFound, type);
+        }
+        if (other is not null && !IsUsable(other, compilation, token))
+        {
+            return Invalid(UnsupportedType, TypeFq(other));
+        }
+
+        const string registryName = "Prism.Ioc.IContainerRegistry";
+        if (compilation.GetTypeByMetadataName(registryName) is not { } registry)
+        {
+            return Invalid(MissingRegistry, registryName);
+        }
+
+        if (navigation || dialog || window)
+        {
+            string method = navigation ? "RegisterForNavigation" : dialog ? "RegisterDialog" : "RegisterDialogWindow";
+            int arity = window ? 1 : 2;
+            IMethodSymbol? api = FindRegistrationExtension(compilation, registry, method, arity, token);
+            if (api is null)
             {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    private static bool TryExtractRegistration(
-        INamedTypeSymbol implementationType,
-        AttributeData attribute,
-        INamedTypeSymbol attributeClass,
-        string metadataName,
-        out RegistrationStatement? statement)
-    {
-        statement = null;
-
-        // --- Service / lifetime attributes ---
-        if (metadataName is "Prism.SourceGenerators.RegisterTransientAttribute")
-        {
-            statement = BuildTwoTypeRegistration(
-                implementationType,
-                attribute,
-                serviceType: GetServiceType(attribute, implementationType),
-                ifNotRegistered: GetIfNotRegistered(attribute),
-                transient: true,
-                scoped: false,
-                singleton: false,
-                sortGroup: SortTransient);
-            return true;
-        }
-
-        if (metadataName is "Prism.SourceGenerators.RegisterTransientAttribute`1")
-        {
-            ITypeSymbol? svc = attributeClass.TypeArguments.Length > 0 ? attributeClass.TypeArguments[0] : null;
-            statement = BuildTwoTypeRegistration(
-                implementationType,
-                attribute,
-                serviceType: svc ?? GetServiceType(attribute, implementationType),
-                ifNotRegistered: GetIfNotRegistered(attribute),
-                transient: true,
-                scoped: false,
-                singleton: false,
-                sortGroup: SortTransient);
-            return true;
-        }
-
-        if (metadataName is "Prism.SourceGenerators.RegisterScopedAttribute")
-        {
-            statement = BuildTwoTypeRegistration(
-                implementationType,
-                attribute,
-                serviceType: GetServiceType(attribute, implementationType),
-                ifNotRegistered: GetIfNotRegistered(attribute),
-                transient: false,
-                scoped: true,
-                singleton: false,
-                sortGroup: SortScoped);
-            return true;
-        }
-
-        if (metadataName is "Prism.SourceGenerators.RegisterScopedAttribute`1")
-        {
-            ITypeSymbol? svc = attributeClass.TypeArguments.Length > 0 ? attributeClass.TypeArguments[0] : null;
-            statement = BuildTwoTypeRegistration(
-                implementationType,
-                attribute,
-                serviceType: svc ?? GetServiceType(attribute, implementationType),
-                ifNotRegistered: GetIfNotRegistered(attribute),
-                transient: false,
-                scoped: true,
-                singleton: false,
-                sortGroup: SortScoped);
-            return true;
-        }
-
-        if (metadataName is "Prism.SourceGenerators.RegisterSingletonAttribute")
-        {
-            statement = BuildTwoTypeRegistration(
-                implementationType,
-                attribute,
-                serviceType: GetServiceType(attribute, implementationType),
-                ifNotRegistered: GetIfNotRegistered(attribute),
-                transient: false,
-                scoped: false,
-                singleton: true,
-                sortGroup: SortSingleton);
-            return true;
-        }
-
-        if (metadataName is "Prism.SourceGenerators.RegisterSingletonAttribute`1")
-        {
-            ITypeSymbol? svc = attributeClass.TypeArguments.Length > 0 ? attributeClass.TypeArguments[0] : null;
-            statement = BuildTwoTypeRegistration(
-                implementationType,
-                attribute,
-                serviceType: svc ?? GetServiceType(attribute, implementationType),
-                ifNotRegistered: GetIfNotRegistered(attribute),
-                transient: false,
-                scoped: false,
-                singleton: true,
-                sortGroup: SortSingleton);
-            return true;
-        }
-
-        if (metadataName is "Prism.SourceGenerators.RegisterAttribute")
-        {
-            PrismRegistrationLifetimeOrdinal lifetime = GetLifetime(attribute);
-            statement = BuildRegisterAttribute(implementationType, attribute, lifetime);
-            return true;
-        }
-
-        if (metadataName is "Prism.SourceGenerators.RegisterAttribute`1")
-        {
-            PrismRegistrationLifetimeOrdinal lifetime = GetLifetime(attribute);
-            ITypeSymbol? svc = attributeClass.TypeArguments.Length > 0 ? attributeClass.TypeArguments[0] : null;
-            statement = BuildRegisterAttributeWithService(
-                implementationType,
-                attribute,
-                svc ?? GetServiceType(attribute, implementationType),
-                lifetime);
-            return true;
-        }
-
-        if (metadataName is "Prism.SourceGenerators.RegisterForNavigationAttribute")
-        {
-            if (!TryGetTypeNamedArgument(attribute, "ViewModelType", out INamedTypeSymbol? vm) || vm is null)
-            {
-                return false;
+                return Invalid(MissingRegistry, method);
             }
 
-            string key = GetStringName(attribute, defaultKey: implementationType.Name);
-            statement = new RegistrationStatement(
-                SortNavigation,
-                $"containerRegistry.RegisterForNavigation<{TypeFq(implementationType)}, {TypeFq(vm)}>({Literal(key)});",
-                checkType: null);
-            return true;
-        }
-
-        if (metadataName is "Prism.SourceGenerators.RegisterForNavigationAttribute`1")
-        {
-            ITypeSymbol? vm = attributeClass.TypeArguments.Length > 0 ? attributeClass.TypeArguments[0] : null;
-            if (vm is not INamedTypeSymbol vmNamed)
+            if (!navigation)
             {
-                return false;
+                ITypeSymbol target = window ? implementation : other!;
+                foreach (var constraint in api.TypeParameters[arity - 1].ConstraintTypes)
+                {
+                    if (!IsAssignable(compilation, target, constraint) &&
+                        !(dialog && GeneratesDialogAware(compilation, target, constraint, token)))
+                    {
+                        return Invalid(MissingConstraint, TypeFq(target), TypeFq(constraint));
+                    }
+                }
             }
 
-            string key = GetStringName(attribute, defaultKey: implementationType.Name);
-            statement = new RegistrationStatement(
-                SortNavigation,
-                $"containerRegistry.RegisterForNavigation<{TypeFq(implementationType)}, {TypeFq(vmNamed)}>({Literal(key)});",
-                checkType: null);
-            return true;
+            string? key = window ? name : name ?? implementation.Name;
+            string typeArguments = window ? type : $"{type}, {TypeFq(other!)}";
+            string call = $"containerRegistry.{method}<{typeArguments}>({Literal(key)});";
+            return new Registration(navigation ? SortNavigation : SortDialog, call,
+                // Prism uses the same object/name mapping for navigation and dialog views.
+                Key: (window ? "dialog window" : "view", key), Origin: origin.GetLocation());
         }
 
-        if (metadataName is "Prism.SourceGenerators.RegisterDialogAttribute")
+        if (other is not null && !IsAssignable(compilation, implementation, other))
         {
-            if (!TryGetTypeNamedArgument(attribute, "ViewModelType", out INamedTypeSymbol? vm) || vm is null)
-            {
-                return false;
-            }
-
-            string key = GetStringName(attribute, defaultKey: implementationType.Name);
-            statement = new RegistrationStatement(
-                SortDialog,
-                $"containerRegistry.RegisterDialog<{TypeFq(implementationType)}, {TypeFq(vm)}>({Literal(key)});",
-                checkType: null);
-            return true;
+            return Invalid(DiagnosticDescriptors.ServiceTypeNotAssignable, type, TypeFq(other));
         }
 
-        if (metadataName is "Prism.SourceGenerators.RegisterDialogAttribute`1")
+        var lifetime = kind switch
         {
-            ITypeSymbol? vm = attributeClass.TypeArguments.Length > 0 ? attributeClass.TypeArguments[0] : null;
-            if (vm is not INamedTypeSymbol vmNamed)
-            {
-                return false;
-            }
-
-            string key = GetStringName(attribute, defaultKey: implementationType.Name);
-            statement = new RegistrationStatement(
-                SortDialog,
-                $"containerRegistry.RegisterDialog<{TypeFq(implementationType)}, {TypeFq(vmNamed)}>({Literal(key)});",
-                checkType: null);
-            return true;
-        }
-
-        if (metadataName is "Prism.SourceGenerators.RegisterDialogWindowAttribute")
+            "RegisterSingletonAttribute" => PrismRegistrationLifetimeOrdinal.Singleton,
+            "RegisterScopedAttribute" => PrismRegistrationLifetimeOrdinal.Scoped,
+            _ => (PrismRegistrationLifetimeOrdinal)(NamedValue(attribute, "ServiceLifetime") as int? ?? 0)
+        };
+        var (serviceMethod, order) = lifetime switch
         {
-            string key = GetStringName(attribute, defaultKey: implementationType.Name);
-            statement = new RegistrationStatement(
-                SortDialog,
-                $"containerRegistry.RegisterDialogWindow<{TypeFq(implementationType)}>({Literal(key)});",
-                checkType: null);
-            return true;
+            PrismRegistrationLifetimeOrdinal.Singleton => ("RegisterSingleton", SortSingleton),
+            PrismRegistrationLifetimeOrdinal.Scoped => ("RegisterScoped", SortScoped),
+            _ => ("Register", SortTransient)
+        };
+        if (order == SortScoped && name is not null &&
+            !registry.GetMembers(serviceMethod).OfType<IMethodSymbol>().Any(static m =>
+                m.Parameters.Length == 3 && m.Parameters[0].Type.HasFullyQualifiedName("global::System.Type") &&
+                m.Parameters[1].Type.HasFullyQualifiedName("global::System.Type") &&
+                m.Parameters[2].Type.SpecialType == SpecialType.System_String))
+        {
+            return Invalid(NamedScoped, name);
         }
 
-        return false;
-    }
-
-    private static RegistrationStatement? BuildTwoTypeRegistration(
-        INamedTypeSymbol implementationType,
-        AttributeData attribute,
-        ITypeSymbol? serviceType,
-        bool ifNotRegistered,
-        bool transient,
-        bool scoped,
-        bool singleton,
-        byte sortGroup)
-    {
-        string? name = GetStringNameOrNull(attribute);
-        string? checkType = ifNotRegistered
-            ? TypeFq(serviceType ?? implementationType)
+        string service = other is null ? type : TypeFq(other);
+        string arguments = other is null ? type : $"{service}, {type}";
+        string statement = name is null
+            ? $"containerRegistry.{serviceMethod}<{arguments}>();"
+            : $"containerRegistry.{serviceMethod}(typeof({service}), typeof({type}), {Literal(name)});";
+        string? check = NamedValue(attribute, "IfNotRegistered") is true
+            ? $"typeof({service})" + (name is null ? "" : $", {Literal(name)}")
             : null;
+        return new Registration(order, statement, check);
+    }
 
-        if (serviceType is null)
+    private static bool IsUsable(ITypeSymbol type, Compilation compilation, CancellationToken token)
+    {
+        if (type is not INamedTypeSymbol named || named.IsUnboundGenericType ||
+            type.TypeKind == TypeKind.Error || type.SpecialType == SpecialType.System_Void ||
+            !compilation.IsSymbolAccessibleWithin(type, compilation.Assembly))
         {
-            // Self-registration (single type argument overloads).
-            if (transient)
-            {
-                return SingleRegistration("Register", sortGroup, implementationType, name, checkType);
-            }
-
-            if (scoped)
-            {
-                return SingleRegistration("RegisterScoped", sortGroup, implementationType, name, checkType);
-            }
-
-            if (singleton)
-            {
-                return SingleRegistration("RegisterSingleton", sortGroup, implementationType, name, checkType);
-            }
-        }
-        else
-        {
-            if (transient)
-            {
-                return PairRegistration("Register", sortGroup, serviceType, implementationType, name, checkType);
-            }
-
-            if (scoped)
-            {
-                return PairRegistration("RegisterScoped", sortGroup, serviceType, implementationType, name, checkType);
-            }
-
-            if (singleton)
-            {
-                return PairRegistration("RegisterSingleton", sortGroup, serviceType, implementationType, name, checkType);
-            }
+            return false;
         }
 
-        return null;
-    }
-
-    private static RegistrationStatement SingleRegistration(
-        string method,
-        byte sortGroup,
-        INamedTypeSymbol impl,
-        string? name,
-        string? checkType)
-    {
-        string call = name is null
-            ? $"containerRegistry.{method}<{TypeFq(impl)}>();"
-            : $"containerRegistry.{method}(typeof({TypeFq(impl)}), typeof({TypeFq(impl)}), {Literal(name)});";
-        return new RegistrationStatement(sortGroup, call, checkType);
-    }
-
-    private static RegistrationStatement PairRegistration(
-        string method,
-        byte sortGroup,
-        ITypeSymbol service,
-        INamedTypeSymbol impl,
-        string? name,
-        string? checkType)
-    {
-        string call = name is null
-            ? $"containerRegistry.{method}<{TypeFq(service)}, {TypeFq(impl)}>();"
-            : $"containerRegistry.{method}(typeof({TypeFq(service)}), typeof({TypeFq(impl)}), {Literal(name)});";
-        return new RegistrationStatement(sortGroup, call, checkType);
-    }
-
-    private static RegistrationStatement? BuildRegisterAttribute(
-        INamedTypeSymbol implementationType,
-        AttributeData attribute,
-        PrismRegistrationLifetimeOrdinal lifetime)
-    {
-        bool ifNotRegistered = GetIfNotRegistered(attribute);
-        ITypeSymbol? serviceType = GetServiceType(attribute, implementationType);
-        byte sort = lifetime switch
+        for (; named is not null; named = named.ContainingType)
         {
-            PrismRegistrationLifetimeOrdinal.Transient => SortTransient,
-            PrismRegistrationLifetimeOrdinal.Scoped => SortScoped,
-            PrismRegistrationLifetimeOrdinal.Singleton => SortSingleton,
-            _ => SortTransient,
-        };
-
-        return lifetime switch
-        {
-            PrismRegistrationLifetimeOrdinal.Transient => BuildTwoTypeRegistration(
-                implementationType, attribute, serviceType, ifNotRegistered, transient: true, scoped: false, singleton: false, sort),
-            PrismRegistrationLifetimeOrdinal.Scoped => BuildTwoTypeRegistration(
-                implementationType, attribute, serviceType, ifNotRegistered, transient: false, scoped: true, singleton: false, sort),
-            PrismRegistrationLifetimeOrdinal.Singleton => BuildTwoTypeRegistration(
-                implementationType, attribute, serviceType, ifNotRegistered, transient: false, scoped: false, singleton: true, sort),
-            _ => BuildTwoTypeRegistration(
-                implementationType, attribute, serviceType, ifNotRegistered, transient: true, scoped: false, singleton: false, SortTransient)
-        };
-    }
-
-    private static RegistrationStatement? BuildRegisterAttributeWithService(
-        INamedTypeSymbol implementationType,
-        AttributeData attribute,
-        ITypeSymbol? serviceType,
-        PrismRegistrationLifetimeOrdinal lifetime)
-    {
-        bool ifNotRegistered = GetIfNotRegistered(attribute);
-        byte sort = lifetime switch
-        {
-            PrismRegistrationLifetimeOrdinal.Transient => SortTransient,
-            PrismRegistrationLifetimeOrdinal.Scoped => SortScoped,
-            PrismRegistrationLifetimeOrdinal.Singleton => SortSingleton,
-            _ => SortTransient,
-        };
-
-        return lifetime switch
-        {
-            PrismRegistrationLifetimeOrdinal.Transient => BuildTwoTypeRegistration(
-                implementationType, attribute, serviceType, ifNotRegistered, transient: true, scoped: false, singleton: false, sort),
-            PrismRegistrationLifetimeOrdinal.Scoped => BuildTwoTypeRegistration(
-                implementationType, attribute, serviceType, ifNotRegistered, transient: false, scoped: true, singleton: false, sort),
-            PrismRegistrationLifetimeOrdinal.Singleton => BuildTwoTypeRegistration(
-                implementationType, attribute, serviceType, ifNotRegistered, transient: false, scoped: false, singleton: true, sort),
-            _ => BuildTwoTypeRegistration(
-                implementationType, attribute, serviceType, ifNotRegistered, transient: true, scoped: false, singleton: false, SortTransient)
-        };
-    }
-
-    private static ITypeSymbol? GetServiceType(AttributeData attribute, INamedTypeSymbol implementationType)
-    {
-        foreach (KeyValuePair<string, TypedConstant> pair in attribute.NamedArguments)
-        {
-            if (!string.Equals(pair.Key, "ServiceType", StringComparison.OrdinalIgnoreCase))
+            token.ThrowIfCancellationRequested();
+            if (named.TypeArguments.Any(a => a.TypeKind is TypeKind.TypeParameter or TypeKind.Error ||
+                    (a is INamedTypeSymbol && !IsUsable(a, compilation, token))) ||
+                named.DeclaringSyntaxReferences.Any(r => r.GetSyntax(token) is BaseTypeDeclarationSyntax declaration &&
+                    declaration.Modifiers.Any(static modifier => modifier.ValueText == "file")))
             {
-                continue;
-            }
-
-            if (pair.Value.Value is INamedTypeSymbol named)
-            {
-                return named;
+                return false;
             }
         }
-
-        return null;
+        return true;
     }
 
-    private static bool GetIfNotRegistered(AttributeData attribute)
+    private static bool IsAssignable(Compilation compilation, ITypeSymbol from, ITypeSymbol to)
     {
-        foreach (KeyValuePair<string, TypedConstant> pair in attribute.NamedArguments)
+        var conversion = compilation.ClassifyConversion(from, to);
+        return conversion.IsIdentity || (conversion.IsImplicit && conversion.IsReference);
+    }
+
+    private static bool GeneratesDialogAware(Compilation compilation, ITypeSymbol type, ITypeSymbol constraint, CancellationToken token)
+    {
+        if (constraint.ToDisplayString() != $"{PrismDialogsModel.ResolveDialogsNamespace(compilation)}.IDialogAware")
         {
-            if (pair.Key == "IfNotRegistered" && pair.Value.Value is bool b)
+            return false;
+        }
+        for (var current = type as INamedTypeSymbol; current is not null; current = current.BaseType)
+        {
+            if (current.HasAttributeWithFullyQualifiedMetadataName(DialogAwareMetadataExtractor.DialogAwareAttributeMetadataName))
             {
-                return b;
+                return DialogAwareMetadataExtractor.CanImplement(current, compilation, token);
             }
         }
-
         return false;
     }
 
-    private static PrismRegistrationLifetimeOrdinal GetLifetime(AttributeData attribute)
+    private static IMethodSymbol? FindRegistrationExtension(
+        Compilation compilation, INamedTypeSymbol registry, string name, int arity, CancellationToken token)
     {
-        foreach (KeyValuePair<string, TypedConstant> pair in attribute.NamedArguments)
+        // Core and the UI package can each declare Prism.Ioc.IContainerRegistryExtensions.
+        // Lookup in the merged namespace, rather than by the (ambiguous) metadata type name.
+        foreach (var ns in compilation.GlobalNamespace.GetMembers("Prism").OfType<INamespaceSymbol>()
+            .SelectMany(static n => n.GetMembers("Ioc")).OfType<INamespaceSymbol>())
         {
-            if (!string.Equals(pair.Key, "ServiceLifetime", StringComparison.OrdinalIgnoreCase))
+            foreach (var type in ns.GetTypeMembers())
             {
-                continue;
-            }
-
-            if (pair.Value.Value is int i && Enum.IsDefined(typeof(PrismRegistrationLifetimeOrdinal), i))
-            {
-                return (PrismRegistrationLifetimeOrdinal)i;
-            }
-
-            if (pair.Value.Value is not null)
-            {
-                string? display = pair.Value.ToString();
-                if (display?.Contains("Transient", StringComparison.Ordinal) == true)
+                token.ThrowIfCancellationRequested();
+                if (!type.IsStatic)
                 {
-                    return PrismRegistrationLifetimeOrdinal.Transient;
+                    continue;
                 }
-
-                if (display?.Contains("Scoped", StringComparison.Ordinal) == true)
+                foreach (var method in type.GetMembers(name).OfType<IMethodSymbol>())
                 {
-                    return PrismRegistrationLifetimeOrdinal.Scoped;
-                }
-
-                if (display?.Contains("Singleton", StringComparison.Ordinal) == true)
-                {
-                    return PrismRegistrationLifetimeOrdinal.Singleton;
+                    if (method.IsExtensionMethod && method.Arity == arity &&
+                        SymbolEqualityComparer.Default.Equals(method.Parameters[0].Type, registry) &&
+                        compilation.IsSymbolAccessibleWithin(method, compilation.Assembly))
+                    {
+                        return method;
+                    }
                 }
             }
         }
-
-        return PrismRegistrationLifetimeOrdinal.Transient;
-    }
-
-    private static bool TryGetTypeNamedArgument(
-        AttributeData attribute,
-        string name,
-        out INamedTypeSymbol? type)
-    {
-        type = null;
-        foreach (KeyValuePair<string, TypedConstant> pair in attribute.NamedArguments)
-        {
-            if (pair.Key == name && pair.Value.Value is INamedTypeSymbol named)
-            {
-                type = named;
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    private static string GetStringName(AttributeData attribute, string defaultKey)
-    {
-        foreach (KeyValuePair<string, TypedConstant> pair in attribute.NamedArguments)
-        {
-            if (pair.Key == "Name" && pair.Value.Value is string s && !string.IsNullOrEmpty(s))
-            {
-                return s;
-            }
-        }
-
-        return defaultKey;
-    }
-
-    private static string? GetStringNameOrNull(AttributeData attribute)
-    {
-        foreach (KeyValuePair<string, TypedConstant> pair in attribute.NamedArguments)
-        {
-            if (pair.Key == "Name" && pair.Value.Value is string s && !string.IsNullOrEmpty(s))
-            {
-                return s;
-            }
-        }
-
         return null;
     }
 
-    private static string TypeFq(ITypeSymbol symbol) =>
-        symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
-
-    private static string Literal(string value) =>
-        "\"" + value.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
-
-    private static string BuildSource(ImmutableArray<RegistrationStatement> statements)
+    private static object? NamedValue(AttributeData attribute, string name)
     {
-        StringBuilder sb = new();
-        sb.AppendLine("// <auto-generated/>");
-        sb.AppendLine("#pragma warning disable");
-        sb.AppendLine("#nullable enable");
-        sb.AppendLine();
-        sb.AppendLine("namespace Prism.SourceGenerators");
-        sb.AppendLine("{");
-        sb.AppendLine("    /// <summary>");
-        sb.AppendLine("    /// Source-generated registrations for Prism <c>IContainerRegistry</c>.");
-        sb.AppendLine("    /// </summary>");
-        sb.AppendLine("    public static partial class PrismRegistrationExtensions");
-        sb.AppendLine("    {");
-        sb.AppendLine("        /// <summary>");
-        sb.AppendLine("        /// Registers all types decorated with MvvmAIO Prism registration attributes in this compilation.");
-        sb.AppendLine("        /// </summary>");
-        sb.AppendLine("        /// <param name=\"containerRegistry\">The Prism container registry.</param>");
-        sb.AppendLine("        public static void RegisterGeneratedTypes(this global::Prism.Ioc.IContainerRegistry containerRegistry)");
-        sb.AppendLine("        {");
-
-        foreach (RegistrationStatement line in statements
-                     .OrderBy(static s => s.SortGroup)
-                     .ThenBy(static s => s.Text, StringComparer.Ordinal))
+        foreach (var pair in attribute.NamedArguments)
         {
-            if (line.CheckType is not null)
+            if (pair.Key == name && pair.Value.Kind != TypedConstantKind.Array)
             {
-                sb.Append("            if (!containerRegistry.IsRegistered(typeof(");
-                sb.Append(line.CheckType);
-                sb.AppendLine(")))");
-                sb.AppendLine("            {");
-                sb.Append("                ");
-                sb.AppendLine(line.Text);
-                sb.AppendLine("            }");
-                sb.AppendLine();
+                return pair.Value.Value;
+            }
+        }
+        return null;
+    }
+
+    private static string TypeFq(ITypeSymbol type) => type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+
+    private static string Literal(string? value) => value is null ? "" : SymbolDisplay.FormatLiteral(value, quote: true);
+
+    private static string EncodeModuleName(string name)
+    {
+        var result = new StringBuilder("Register_");
+        foreach (char c in name)
+        {
+            if (char.IsLetterOrDigit(c))
+            {
+                result.Append(c);
             }
             else
             {
-                sb.Append("            ");
-                sb.AppendLine(line.Text);
+                result.Append('_').Append(((int)c).ToString("X4", System.Globalization.CultureInfo.InvariantCulture));
             }
         }
+        return result.ToString();
+    }
 
+    private static void Emit(SourceProductionContext context, ImmutableArray<Registration> items,
+        string moduleName, bool hasImportedRegistrations)
+    {
+        var keys = new HashSet<(string, string?)>();
+        var duplicates = new HashSet<(string, string?)>();
+        // An ordered collection provides cancellation points between individual insertions.
+        var ordered = new SortedDictionary<string, List<Registration>>(StringComparer.Ordinal);
+        foreach (var item in items)
+        {
+            context.CancellationToken.ThrowIfCancellationRequested();
+            if (item.Error is not null)
+            {
+                context.ReportDiagnostic(item.Error.ToDiagnostic());
+                continue;
+            }
+            if (item.Key is { } key && !keys.Add(key))
+            {
+                duplicates.Add(key);
+            }
+            string sortKey = (char)item.SortGroup + item.Text;
+            if (!ordered.TryGetValue(sortKey, out var group))
+            {
+                ordered.Add(sortKey, group = new List<Registration>());
+            }
+            group.Add(item);
+        }
+
+        if (ordered.Count == 0)
+        {
+            return;
+        }
+
+        var sb = new StringBuilder();
+        sb.AppendLine("// <auto-generated/>");
+        sb.AppendLine("using global::Prism.Ioc;");
+        sb.AppendLine("namespace Prism.SourceGenerators");
+        sb.AppendLine("{");
+        sb.AppendLine("    public static partial class PrismRegistrationExtensions");
+        sb.AppendLine("    {");
+        sb.AppendLine("        public static void RegisterGeneratedTypes(this global::Prism.Ioc.IContainerRegistry containerRegistry)");
+        sb.AppendLine($"            => {moduleName}.RegisterGeneratedTypes(containerRegistry);");
+        sb.AppendLine("    }");
+        sb.AppendLine($"    public static class {moduleName}");
+        sb.AppendLine("    {");
+        sb.AppendLine("        public static void RegisterGeneratedTypes(global::Prism.Ioc.IContainerRegistry containerRegistry)");
+        sb.AppendLine("        {");
+        foreach (var group in ordered.Values)
+        {
+            foreach (var item in group)
+            {
+                context.CancellationToken.ThrowIfCancellationRequested();
+                if (item.Key is { } key && duplicates.Contains(key))
+                {
+                    context.ReportDiagnostic(Diagnostic.Create(DuplicateKey, item.Origin, key.Method, key.Name ?? "<default>"));
+                    continue;
+                }
+                if (item.Check is not null)
+                {
+                    sb.AppendLine($"            if (!containerRegistry.IsRegistered({item.Check}))");
+                    sb.AppendLine("            {");
+                    sb.AppendLine($"                {item.Text}");
+                    sb.AppendLine("            }");
+                }
+                else
+                {
+                    sb.AppendLine($"            {item.Text}");
+                }
+            }
+        }
         sb.AppendLine("        }");
         sb.AppendLine("    }");
         sb.AppendLine("}");
-        return sb.ToString();
-    }
-
-    private readonly struct RegistrationStatement(byte sortGroup, string text, string? checkType) : IEquatable<RegistrationStatement>
-    {
-        public byte SortGroup { get; } = sortGroup;
-
-        public string Text { get; } = text;
-
-        /// <summary>
-        /// Fully-qualified type name to check with <c>IsRegistered</c> before registering (Prism 8/9 compatible).
-        /// <see langword="null"/> means the registration is unconditional.
-        /// </summary>
-        public string? CheckType { get; } = checkType;
-
-        /// <summary>Equality uses <see cref="Text"/> and <see cref="CheckType"/> so incremental caching matches emitted source lines.</summary>
-        public bool Equals(RegistrationStatement other) =>
-            string.Equals(Text, other.Text, StringComparison.Ordinal) &&
-            string.Equals(CheckType, other.CheckType, StringComparison.Ordinal);
-
-        public override bool Equals(object? obj) => obj is RegistrationStatement other && Equals(other);
-
-        public override int GetHashCode()
+        if (hasImportedRegistrations)
         {
-            int h = StringComparer.Ordinal.GetHashCode(Text);
-            if (CheckType is not null)
-            {
-                h = (h * 397) ^ StringComparer.Ordinal.GetHashCode(CheckType);
-            }
-
-            return h;
+            // At file scope local extensions take precedence over imported extensions.
+            sb.AppendLine("internal static class PrismLocalRegistrationExtensions");
+            sb.AppendLine("{");
+            sb.AppendLine("    internal static void RegisterGeneratedTypes(this global::Prism.Ioc.IContainerRegistry containerRegistry)");
+            sb.AppendLine($"        => global::Prism.SourceGenerators.{moduleName}.RegisterGeneratedTypes(containerRegistry);");
+            sb.AppendLine("}");
         }
-
-        public static bool operator ==(RegistrationStatement left, RegistrationStatement right) => left.Equals(right);
-
-        public static bool operator !=(RegistrationStatement left, RegistrationStatement right) => !left.Equals(right);
+        context.AddSource("PrismRegistrationExtensions.g.cs", sb.ToString());
     }
+
+    private sealed record Registration(
+        byte SortGroup = 0,
+        string Text = "",
+        string? Check = null,
+        (string Method, string? Name)? Key = null,
+        Location? Origin = null,
+        DiagnosticInfo? Error = null);
 }

@@ -14,9 +14,7 @@ namespace Prism.SourceGenerators;
 internal static class ObservablePropertySyntax
 {
     public static CompilationUnitSyntax CreateCompilationUnit(
-        PropertyGenerationInfo info,
-        string accessModifier,
-        string setterModifier)
+        PropertyGenerationInfo info)
     {
         CSharpParseOptions options = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview);
 
@@ -27,51 +25,61 @@ internal static class ObservablePropertySyntax
         members.Add(ParsePartialMethod($"partial void On{info.PropertyName}Changed({info.FieldType} value);", options));
         members.Add(ParsePartialMethod($"partial void On{info.PropertyName}Changed({info.FieldType} oldValue, {info.FieldType} newValue);", options));
 
-        string backingField = info.IsPartialProperty ? "field" : info.FieldName;
-        string propertyHeader = info.IsPartialProperty
-            ? $"{accessModifier} partial {info.FieldType} {info.PropertyName}"
-            : $"{accessModifier} {info.FieldType} {info.PropertyName}";
+        string backingField = info.BackingField;
+        string propertyName = ObservablePropertyGenerator.Escape(info.PropertyName);
 
         StringBuilder propertySource = new();
         foreach (string forwarded in info.ForwardedAttributes.AsImmutableArray())
-        {
             propertySource.AppendLine(forwarded);
+
+        if (info.GeneratedField is not null)
+        {
+            propertySource.AppendLine($"private {info.FieldType} {info.GeneratedField};");
+            members.Add(ParseMemberDeclaration(propertySource.ToString(), options: options)
+                ?? throw new System.InvalidOperationException("Failed to parse generated backing field."));
+            propertySource.Clear();
         }
 
-        propertySource.AppendLine($"{propertyHeader}");
+        propertySource.AppendLine($"{info.Modifiers} {info.FieldType} {propertyName}");
         propertySource.AppendLine("{");
-        propertySource.AppendLine($"    get => {backingField};");
-        propertySource.AppendLine($"    {setterModifier}set");
+        propertySource.AppendLine($"    {info.Getter} => {backingField};");
+        propertySource.AppendLine($"    {info.Setter}");
         propertySource.AppendLine("    {");
         propertySource.AppendLine($"        if (!global::System.Collections.Generic.EqualityComparer<{info.FieldType}>.Default.Equals({backingField}, value))");
         propertySource.AppendLine("        {");
         propertySource.AppendLine($"            {info.FieldType} oldValue = {backingField};");
         propertySource.AppendLine("            if (global::Prism.SourceGenerators.__Internals.FeatureSwitches.EnableINotifyPropertyChangingSupport)");
         propertySource.AppendLine("            {");
-        propertySource.AppendLine($"                this.RaisePropertyChanging(nameof({info.PropertyName}));");
+        propertySource.AppendLine($"                this.RaisePropertyChanging(nameof({propertyName}));");
         propertySource.AppendLine("            }");
         propertySource.AppendLine();
         propertySource.AppendLine($"            On{info.PropertyName}Changing(value);");
         propertySource.AppendLine($"            On{info.PropertyName}Changing(oldValue, value);");
-        propertySource.AppendLine($"            this.SetProperty(ref {backingField}, value, () =>");
+        propertySource.AppendLine($"            if (!this.SetProperty(ref {backingField}, value, () =>");
         propertySource.AppendLine("            {");
         propertySource.AppendLine($"                On{info.PropertyName}Changed(value);");
         propertySource.AppendLine($"                On{info.PropertyName}Changed(oldValue, value);");
-        propertySource.AppendLine("            });");
+        propertySource.AppendLine("            }))");
+        propertySource.AppendLine("            {");
+        propertySource.AppendLine("                return;");
+        propertySource.AppendLine("            }");
 
         foreach (string notifyProp in info.NotifyPropertyChangedFor.AsImmutableArray())
         {
             propertySource.AppendLine($"            this.RaisePropertyChanged(nameof({notifyProp}));");
         }
 
-        foreach (string commandName in info.NotifyCanExecuteChangedFor.AsImmutableArray())
-        {
-            propertySource.AppendLine($"            {commandName}?.RaiseCanExecuteChanged();");
-        }
-
         if (info.NotifyDataErrorInfo)
         {
-            propertySource.AppendLine($"            ValidateProperty(value, nameof({info.PropertyName}));");
+            // Changed callbacks and synchronous event subscribers may have written a newer value.
+            // Bind the same object overload that was checked in the input compilation.
+            string validationType = info.Hierarchy.SupportsCSharp8 ? "object?" : "object";
+            propertySource.AppendLine($"            this.ValidateProperty(({validationType})this.{propertyName}, nameof({propertyName}));");
+        }
+
+        foreach (string commandName in info.NotifyCanExecuteChangedFor.AsImmutableArray())
+        {
+            propertySource.AppendLine($"            {commandName}.RaiseCanExecuteChanged();");
         }
 
         propertySource.AppendLine("        }");

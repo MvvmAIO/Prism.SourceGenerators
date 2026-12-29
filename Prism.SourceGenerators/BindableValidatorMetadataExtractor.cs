@@ -69,7 +69,18 @@ internal static class BindableValidatorMetadataExtractor
         }
 
         INamedTypeSymbol? baseType = classSymbol.BaseType;
-        bool onlyObjectBase = baseType is null || baseType.SpecialType == SpecialType.System_Object;
+        // A base list can contain just interfaces. Only an explicit base *class*
+        // (including an alias of object) prevents adding a class in another part.
+        bool onlyObjectBase = !classSymbol.IsRecord && classSymbol.GetMembers("PropertyChanged").IsEmpty
+            && classSymbol.GetMembers("SetProperty").IsEmpty && classSymbol.GetMembers("RaisePropertyChanged").IsEmpty
+            && classSymbol.GetMembers("OnPropertyChanged").IsEmpty
+            && (baseType is null || baseType.SpecialType == SpecialType.System_Object)
+            && !classSymbol.DeclaringSyntaxReferences.Any(reference =>
+            {
+                var declaration = (TypeDeclarationSyntax)reference.GetSyntax(token);
+                return declaration.BaseList?.Types.FirstOrDefault() is { } first
+                    && compilation.GetSemanticModel(reference.SyntaxTree).GetTypeInfo(first.Type, token).Type?.SpecialType == SpecialType.System_Object;
+            });
 
         BindableValidatorEmitMode mode;
         if (onlyObjectBase)
@@ -78,6 +89,11 @@ internal static class BindableValidatorMetadataExtractor
         }
         else if (TypeHierarchyProvidesNotifyPropertyChanged(classSymbol, compilation))
         {
+            if (!PropertyChangingAnalysis.WillGenerateChanged(classSymbol)
+                && !PropertyChangingAnalysis.HasHelper(classSymbol, "RaisePropertyChanged", compilation))
+                return new(default!, ImmutableArray.Create(DiagnosticInfo.Create(
+                    ObservableDiagnostics.IncompatibleHelper, classSymbol, classSymbol.Name, "RaisePropertyChanged(string)")));
+
             mode = BindableValidatorEmitMode.InlineValidationOnly;
         }
         else
@@ -85,9 +101,18 @@ internal static class BindableValidatorMetadataExtractor
             mode = BindableValidatorEmitMode.InlineFull;
         }
 
+        NotificationMembers changed = NotificationMembers.None;
+        if (mode == BindableValidatorEmitMode.InlineFull)
+        {
+            changed = PropertyChangingAnalysis.Resolve(classSymbol, false, compilation, token, out string? problem);
+            if (problem is not null)
+                return new(default!, ImmutableArray.Create(DiagnosticInfo.Create(
+                    ObservableDiagnostics.IncompatibleHelper, classSymbol, classSymbol.Name, problem)));
+        }
+
         HierarchyInfo hierarchy = HierarchyInfo.From(classSymbol);
         return new Result<BindableValidatorGenerationInfo>(
-            new BindableValidatorGenerationInfo(hierarchy, mode),
+            new BindableValidatorGenerationInfo(hierarchy, mode, changed),
             ImmutableArray<DiagnosticInfo>.Empty);
     }
 
@@ -114,7 +139,8 @@ internal static class BindableValidatorMetadataExtractor
 
         for (INamedTypeSymbol? current = typeSymbol; current is not null; current = current.BaseType)
         {
-            if (SymbolEqualityComparer.Default.Equals(current, validatorType))
+            if (SymbolEqualityComparer.Default.Equals(current, validatorType)
+                || !SymbolEqualityComparer.Default.Equals(current, typeSymbol) && TypeHasBindableValidatorAttribute(current, compilation))
                 return true;
         }
 
@@ -134,7 +160,8 @@ internal static class BindableValidatorMetadataExtractor
              current is not null && current.SpecialType != SpecialType.System_Object;
              current = current.BaseType)
         {
-            if (prismBb is not null && SymbolEqualityComparer.Default.Equals(current, prismBb))
+            if (current.HasAttributeWithFullyQualifiedMetadataName(BindableBaseMetadataExtractor.BindableBaseAttributeMetadataName)
+                || prismBb is not null && SymbolEqualityComparer.Default.Equals(current, prismBb))
                 return true;
 
             if (inpc is not null && current.AllInterfaces.Contains(inpc, SymbolEqualityComparer.Default))

@@ -68,7 +68,7 @@ internal readonly struct EquatableArray<T> : IEquatable<EquatableArray<T>>, IEnu
     public bool IsEmpty
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        get => AsImmutableArray().IsEmpty;
+        get => AsImmutableArray().IsDefaultOrEmpty;
     }
 
     /// <sinheritdoc/>
@@ -86,7 +86,7 @@ internal readonly struct EquatableArray<T> : IEquatable<EquatableArray<T>>, IEnu
     /// <sinheritdoc/>
     public override int GetHashCode()
     {
-        if (this.array is not T[] array)
+        if (this.array is not T[] { Length: > 0 } array)
         {
             return 0;
         }

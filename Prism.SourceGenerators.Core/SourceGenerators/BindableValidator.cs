@@ -20,20 +20,20 @@ namespace Prism.SourceGenerators;
 public abstract class BindableValidator : INotifyPropertyChanged, INotifyDataErrorInfo
 {
     /// <summary>
-    /// The <see cref="ValidationContext"/> instance currently in use.
+    /// Provides the service source and initial items for a fresh context on each validation.
     /// </summary>
     private readonly ValidationContext validationContext;
 
     /// <summary>
     /// The <see cref="Dictionary{TKey,TValue}"/> instance used to store previous validation results.
     /// </summary>
-    private readonly Dictionary<string, List<ValidationResult>> errors = new();
+    private Dictionary<string, List<ValidationResult>> errors = new();
 
     /// <summary>
-    /// Indicates the total number of properties with errors (not total errors).
-    /// This allows <see cref="HasErrors"/> to operate in O(1).
+    /// Suppresses stale HasErrors notifications after reentrant validation.
     /// </summary>
-    private int totalErrors;
+    private int revision;
+    private HashSet<string>? pendingErrorNotifications;
 
     /// <inheritdoc cref="INotifyPropertyChanged.PropertyChanged"/>
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -69,7 +69,7 @@ public abstract class BindableValidator : INotifyPropertyChanged, INotifyDataErr
     }
 
     /// <inheritdoc cref="INotifyDataErrorInfo.HasErrors"/>
-    public bool HasErrors => totalErrors > 0;
+    public bool HasErrors => errors.Count != 0;
 
     // --- INotifyPropertyChanged support (BindableBase-compatible API) ---
 
@@ -127,12 +127,12 @@ public abstract class BindableValidator : INotifyPropertyChanged, INotifyDataErr
     {
         if (string.IsNullOrEmpty(propertyName))
         {
-            return GetAllErrors();
+            return errors.Values.SelectMany(static list => list).ToList().AsReadOnly();
         }
 
         if (errors.TryGetValue(propertyName!, out List<ValidationResult>? propertyErrors))
         {
-            return propertyErrors;
+            return propertyErrors.AsReadOnly();
         }
 
         return Array.Empty<ValidationResult>();
@@ -152,34 +152,20 @@ public abstract class BindableValidator : INotifyPropertyChanged, INotifyDataErr
             throw new ArgumentNullException(nameof(propertyName));
         }
 
-        validationContext.MemberName = propertyName;
-        validationContext.DisplayName = GetDisplayNameForProperty(propertyName);
-
+        ValidationContext context = new(this, validationContext, validationContext.Items)
+        {
+            MemberName = propertyName,
+            DisplayName = GetDisplayNameForProperty(propertyName),
+        };
         List<ValidationResult> propertyErrors = new();
-        bool isValid = Validator.TryValidateProperty(value, validationContext, propertyErrors);
-
-        bool hadErrors = errors.TryGetValue(propertyName, out List<ValidationResult>? previousErrors)
-                         && previousErrors!.Count > 0;
-
-        if (isValid)
+        if (Validator.TryValidateProperty(value, context, propertyErrors))
         {
-            if (hadErrors)
-            {
-                errors.Remove(propertyName);
-                totalErrors--;
-                OnErrorsChanged(propertyName);
-            }
+            ClearErrors(propertyName);
+            return;
         }
-        else
-        {
-            if (!hadErrors)
-            {
-                totalErrors++;
-            }
 
-            errors[propertyName] = propertyErrors;
-            OnErrorsChanged(propertyName);
-        }
+        errors[propertyName] = propertyErrors;
+        OnErrorsChanged(propertyName, ++revision);
     }
 
     /// <summary>
@@ -189,63 +175,56 @@ public abstract class BindableValidator : INotifyPropertyChanged, INotifyDataErr
     public void ValidateAllProperties()
     {
         List<ValidationResult> validationResults = new();
-        bool isValid = Validator.TryValidateObject(this, validationContext, validationResults, true);
+        ValidationContext context = new(this, validationContext, validationContext.Items);
+        Validator.TryValidateObject(this, context, validationResults, validateAllProperties: true);
 
-        Dictionary<string, List<ValidationResult>> newErrors = new();
+        Dictionary<string, List<ValidationResult>> next = new();
         foreach (ValidationResult result in validationResults)
         {
-            foreach (string memberName in result.MemberNames)
+            // Results with no members describe the object itself.
+            foreach (string name in result.MemberNames.DefaultIfEmpty(string.Empty))
             {
-                if (!newErrors.TryGetValue(memberName, out List<ValidationResult>? list))
+                string key = name ?? string.Empty;
+                if (!next.TryGetValue(key, out List<ValidationResult>? list))
                 {
-                    list = new List<ValidationResult>();
-                    newErrors[memberName] = list;
+                    list = new();
+                    next.Add(key, list);
                 }
-
                 list.Add(result);
             }
         }
+        ReplaceErrors(next);
+    }
 
-        HashSet<string> allPropertyNames = new(errors.Keys);
-        foreach (string key in newErrors.Keys)
+    private void ReplaceErrors(Dictionary<string, List<ValidationResult>> next)
+    {
+        HashSet<string> changed = new(errors.Keys);
+        changed.UnionWith(next.Keys);
+        // A nested batch takes over undelivered names. A single-property edit
+        // invalidates only that name, so unrelated notifications still run.
+        if (pendingErrorNotifications != null)
+            changed.UnionWith(pendingErrorNotifications);
+        if (changed.Count == 0)
+            return;
+        errors = next;
+        pendingErrorNotifications = changed;
+        ++revision;
+        var keys = new string[changed.Count];
+        changed.CopyTo(keys);
+        try
         {
-            allPropertyNames.Add(key);
-        }
-
-        // Snapshot which properties had errors before updating the dictionary
-        Dictionary<string, bool> hadErrorsSnapshot = new();
-        foreach (string propName in allPropertyNames)
-        {
-            hadErrorsSnapshot[propName] = errors.TryGetValue(propName, out List<ValidationResult>? oldList) && oldList!.Count > 0;
-        }
-
-        // Update the errors dictionary BEFORE raising events so subscribers see current data
-        errors.Clear();
-        foreach (KeyValuePair<string, List<ValidationResult>> kvp in newErrors)
-        {
-            errors[kvp.Key] = kvp.Value;
-        }
-
-        // Now raise events based on the snapshot vs current state
-        foreach (string propName in allPropertyNames)
-        {
-            bool hadPropErrors = hadErrorsSnapshot[propName];
-            bool hasPropErrors = newErrors.TryGetValue(propName, out List<ValidationResult>? newList) && newList!.Count > 0;
-
-            if (hasPropErrors && !hadPropErrors)
+            foreach (string key in keys)
             {
-                totalErrors++;
-                OnErrorsChanged(propName);
+                if (!global::System.Object.ReferenceEquals(pendingErrorNotifications, changed))
+                    break;
+                if (changed.Contains(key))
+                    OnErrorsChanged(key, revision);
             }
-            else if (!hasPropErrors && hadPropErrors)
-            {
-                totalErrors--;
-                OnErrorsChanged(propName);
-            }
-            else if (hadPropErrors && hasPropErrors)
-            {
-                OnErrorsChanged(propName);
-            }
+        }
+        finally
+        {
+            if (global::System.Object.ReferenceEquals(pendingErrorNotifications, changed))
+                pendingErrorNotifications = null;
         }
     }
 
@@ -254,19 +233,8 @@ public abstract class BindableValidator : INotifyPropertyChanged, INotifyDataErr
     /// </summary>
     public void ClearAllErrors()
     {
-        if (totalErrors == 0)
-        {
-            return;
-        }
-
-        string[] propertyNames = errors.Keys.ToArray();
-        errors.Clear();
-        totalErrors = 0;
-
-        foreach (string propName in propertyNames)
-        {
-            OnErrorsChanged(propName);
-        }
+        if (HasErrors)
+            ReplaceErrors(new());
     }
 
     /// <summary>
@@ -283,8 +251,7 @@ public abstract class BindableValidator : INotifyPropertyChanged, INotifyDataErr
 
         if (errors.Remove(propertyName))
         {
-            totalErrors--;
-            OnErrorsChanged(propertyName);
+            OnErrorsChanged(propertyName, ++revision);
         }
     }
 
@@ -292,10 +259,12 @@ public abstract class BindableValidator : INotifyPropertyChanged, INotifyDataErr
     /// Raises the <see cref="ErrorsChanged"/> event for the specified property name and
     /// also raises <c>PropertyChanged</c> for <see cref="HasErrors"/>.
     /// </summary>
-    private void OnErrorsChanged(string propertyName)
+    private void OnErrorsChanged(string propertyName, int batch)
     {
+        pendingErrorNotifications?.Remove(propertyName);
         ErrorsChanged?.Invoke(this, new DataErrorsChangedEventArgs(propertyName));
-        RaisePropertyChanged(nameof(HasErrors));
+        if (revision == batch)
+            RaisePropertyChanged(nameof(HasErrors));
     }
 
     /// <summary>
@@ -316,13 +285,5 @@ public abstract class BindableValidator : INotifyPropertyChanged, INotifyDataErr
         }
 
         return propertyName;
-    }
-
-    /// <summary>
-    /// Aggregates all errors across all properties.
-    /// </summary>
-    private IEnumerable<ValidationResult> GetAllErrors()
-    {
-        return errors.Values.SelectMany(static e => e);
     }
 }

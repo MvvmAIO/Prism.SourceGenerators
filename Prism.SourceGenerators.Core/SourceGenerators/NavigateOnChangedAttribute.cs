@@ -9,13 +9,13 @@ namespace Prism.SourceGenerators;
 [AttributeUsage(AttributeTargets.Field | AttributeTargets.Property, Inherited = false)]
 public sealed class NavigateOnChangedAttribute : Attribute
 {
-    /// <summary>Region name passed to <c>RequestNavigate</c>.</summary>
-    public required string Region { get; init; }
+    /// <summary>Required region name passed to <c>RequestNavigate</c>.</summary>
+    public string Region { get; init; } = string.Empty;
 
     /// <summary>
-    /// Member path on the changed value used as the navigation target (e.g. <c>nameof(NavigationItem.Key)</c>).
+    /// Required member path on the changed value used as the navigation target (e.g. <c>nameof(NavigationItem.Key)</c>).
     /// </summary>
-    public required string TargetMember { get; init; }
+    public string TargetMember { get; init; } = string.Empty;
 
     /// <summary>
     /// Optional <c>IRegionManager</c> field or property name on the containing type.

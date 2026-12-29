@@ -12,7 +12,7 @@
 ## CI ステータス
 
 - 上記ワークフローリンクから最新のパイプライン状態を確認できます。
-- `Tests` バッジに最新の pass/fail/skip 件数が表示されます。
+- `Tests` バッジは master で最後に成功した実行の集計です。
 - 実行ごとに `test-results`（`.trx`）アーティファクトもアップロードされます。
 
 ## ドキュメント（README、Wiki、ドキュメントサイト）
@@ -43,13 +43,15 @@ Prism.Bcl.Commands/                            # MvvmAIO.Prism.Bcl.Commands（Pr
 
 `BindableBase` を継承するクラスに監視可能なプロパティを生成します。C# 言語バージョンに応じて 2 つの使用モードをサポートしています。
 
-#### フィールドターゲット（すべての C# バージョン）
+#### フィールドターゲット (C# 7.3+)
 
 プライベートフィールドに `[ObservableProperty]` を付与すると、setter で `SetProperty` を呼び出すプロパティが生成されます。**既定**は **`public`** です。`PropertyAccess` を位置指定または `PropertyAccess = …` の名前付きで渡すと `internal`、`protected`、`private`、`protected internal`、`private protected` を指定できます。
 
 ```csharp
-// C# 12 以前
+using Prism.Mvvm;
 using Prism.SourceGenerators;
+
+// C# 7.3+
 
 public partial class MainViewModel : BindableBase
 {
@@ -66,13 +68,17 @@ public partial class MainViewModel : BindableBase
 
 **パーシャルプロパティ** ターゲットでは、プロパティ宣言の修飾子が使われます。`PropertyAccess` は無視されます。
 
-#### パーシャルプロパティターゲット（C# 13+ `field` キーワード）
+#### パーシャルプロパティターゲット (C# 13+)
 
-`partial` プロパティに `[ObservableProperty]` を付与すると、`field` キーワード（セミオートプロパティ）を使用した実装宣言が生成されます。
+> 安定版 C# 13 の初期化子なし部分プロパティへの対応は未公開です。NuGet 0.8.2 ではフィールド形式を使うか、C# 14 で部分プロパティをコンパイルしてください。
+
+安定版 C# 13 ではバッキングフィールドが生成されます。初期化子には C# 14 または `field` 対応のプレビュー版が必要です。コンストラクターで代入することもできます。
 
 ```csharp
-// C# 13+ / .NET 9+（LangVersion 13.0+ または preview が必要）
+using Prism.Mvvm;
 using Prism.SourceGenerators;
+
+// C# 14
 
 public partial class MainViewModel : BindableBase
 {
@@ -90,6 +96,10 @@ public partial class MainViewModel : BindableBase
 すべての `[ObservableProperty]` に対して、変更に応答するためにオプションで実装できる 4 つの `partial` メソッド宣言が生成されます。`OnXxxChanging` フックはバッキングフィールド書き込みの**前**に実行され、`OnXxxChanged` フックは**後**に実行されます：
 
 ```csharp
+using System.Diagnostics;
+using Prism.Mvvm;
+using Prism.SourceGenerators;
+
 public partial class MainViewModel : BindableBase
 {
     [ObservableProperty]
@@ -120,6 +130,9 @@ public partial class MainViewModel : BindableBase
 `[ObservableProperty]` と組み合わせて使用し、対象プロパティが変更されたときに、他の依存プロパティの `PropertyChanged` を自動的に発行します。
 
 ```csharp
+using Prism.Mvvm;
+using Prism.SourceGenerators;
+
 public partial class MainViewModel : BindableBase
 {
     [ObservableProperty]
@@ -141,6 +154,9 @@ public partial class MainViewModel : BindableBase
 `[ObservableProperty]` と組み合わせて使用し、対象プロパティが変更されたときに、指定したコマンドの `RaiseCanExecuteChanged()` を自動的に呼び出します。
 
 ```csharp
+using Prism.Mvvm;
+using Prism.SourceGenerators;
+
 public partial class EditorViewModel : BindableBase
 {
     [ObservableProperty]
@@ -161,11 +177,14 @@ public partial class EditorViewModel : BindableBase
 **フィールド**ターゲットでは、フィールドと同じ属性リストで書かれた **ターゲットなし** または **`[property: …]`** の属性が生成されたプロパティに転送されます（ジェネレーター自身の属性 `[ObservableProperty]`、`[NotifyPropertyChangedFor]`、`[NotifyCanExecuteChangedFor]`、`[NotifyDataErrorInfo]` は除外）。明示的な **`[field: …]`** ターゲットのリストはバッキングフィールド側にのみ残ります。
 
 ```csharp
+using Prism.Mvvm;
+using Prism.SourceGenerators;
+
 public partial class Vm : BindableBase
 {
     [ObservableProperty]
     [System.ComponentModel.DataAnnotations.Required] // 転送（検証 / DataAnnotations）
-    [property: System.Text.Json.Serialization.JsonIgnore] // 転送
+    [System.Text.Json.Serialization.JsonIgnore] // 転送
     private string _password = "";
 }
 ```
@@ -178,9 +197,7 @@ public partial class Vm : BindableBase
 public string Password { get { ... } set { ... } }
 ```
 
-**partial プロパティ**ターゲットでは、**`ValidationAttribute`** を継承する属性（`[Required]`、`[EmailAddress]`、`[Range]` など）は、ユーザーが書いた partial 宣言側にのみ残し、生成される実装 partial には**転送しません**（**CS0579** の重複を避け、`Validator` / `BindableValidator` には 1 回だけメタデータが見える）。それ以外（例：`[JsonIgnore]`）は従来どおり実装宣言へ転送します。ジェネレーター自身の属性（`[ObservableProperty]`、`[NotifyPropertyChangedFor]`、`[NotifyCanExecuteChangedFor]`、`[NotifyDataErrorInfo]`）は除外されます。転送される属性は完全修飾型名で出力されるため、生成ファイル内の `using` ディレクティブに依存しません。
-
-> 転送される属性の引数式はそのまま出力されます。生成ファイルから `using` ディレクティブが見えない場合は、リテラル / `nameof` / `typeof`、または引数位置で完全修飾型参照を使用してください。
+部分プロパティの `[Required]` や `[JsonIgnore]` は定義側に一度だけ残ります。フィールドからはプロパティに適用できる属性だけを転送します。格納先には `[field: …]` を使います。
 
 ### `[DelegateCommand]`
 
@@ -193,6 +210,8 @@ public string Password { get { ... } set { ... } }
 - **C# 13 以前**：Command プロパティは従来のバッキングフィールドを使用
 
 ```csharp
+using System.Threading.Tasks;
+using Prism.Mvvm;
 using Prism.SourceGenerators;
 
 public partial class MainViewModel : BindableBase
@@ -203,7 +222,7 @@ public partial class MainViewModel : BindableBase
 
     // 生成: AsyncDelegateCommand LoadDataCommand
     [DelegateCommand]
-    private async Task LoadDataAsync() { /* ... */ }
+    private Task LoadDataAsync() => Task.CompletedTask;
 
     // CanExecute サポート
     [DelegateCommand(CanExecute = nameof(CanSubmit))]
@@ -232,17 +251,20 @@ public DelegateCommand IncrementCommand => _incrementCommand ??= new DelegateCom
 Prism 9 以上ではフレームワーク実装を使用し、Prism 8.1.97 では **`MvvmAIO.Prism.Bcl.Commands`** を追加すると同じ Fluent 構成が使えます：`EnableParallelExecution`、`CancelAfter`、`Catch`、`CancellationTokenSourceFactory`、`ObservesCanExecute`。
 
 ```csharp
+using System;
+using System.Threading.Tasks;
+using Prism.Mvvm;
 using Prism.SourceGenerators;
 
 public partial class MainViewModel : BindableBase
 {
     // 並列実行を有効化
     [AsyncDelegateCommand(EnableParallelExecution = true)]
-    private async Task FetchDataAsync() { /* ... */ }
+    private Task FetchDataAsync() => Task.CompletedTask;
 
     // エラーハンドリング + CanExecute
     [AsyncDelegateCommand(CanExecute = nameof(CanSave), Catch = nameof(HandleError))]
-    private async Task SaveAsync() { /* ... */ }
+    private Task SaveAsync() => Task.CompletedTask;
 
     private bool CanSave() => true;
     private void HandleError(Exception ex) { /* ... */ }
@@ -255,6 +277,8 @@ public partial class MainViewModel : BindableBase
 `[DelegateCommand]` と `[AsyncDelegateCommand]` の両方で使用できます。
 
 ```csharp
+using System.Threading.Tasks;
+using Prism.Mvvm;
 using Prism.SourceGenerators;
 
 public partial class MainViewModel : BindableBase
@@ -269,7 +293,12 @@ public partial class MainViewModel : BindableBase
     // 複数プロパティ
     [AsyncDelegateCommand(CanExecute = nameof(CanSave))]
     [ObservesProperty(nameof(Counter), nameof(IsActive))]
-    private async Task SaveAsync() { /* ... */ }
+    private Task SaveAsync() => Task.CompletedTask;
+
+    [ObservableProperty] private int _counter;
+    [ObservableProperty] private bool _isActive;
+    private bool CanSubmit() => IsValid;
+    private bool CanSave() => IsActive && Counter > 0;
 }
 ```
 
@@ -299,7 +328,7 @@ public partial class SimpleViewModel
 
 `INotifyDataErrorInfo` によるプロパティバリデーションサポートを有効にします。`[NotifyDataErrorInfo]` を個々のフィールド/プロパティ（`[ObservableProperty]` と併用）またはクラス自体に適用して、すべての生成プロパティのバリデーションを有効にします。
 
-含まれる型は `BindableValidator` を継承する必要があり、`INotifyDataErrorInfo` 実装、`ValidateProperty()`、`ValidateAllProperties()`、`ClearErrors()` メソッドを提供します。
+`BindableValidator` の継承または `[BindableValidator]` の指定が必要です。既存の基底クラスは維持され、`INotifyDataErrorInfo` がクラス内に生成されます。クラスの `[NotifyDataErrorInfo]` はそのクラスで宣言したプロパティだけに適用されます。
 
 ```csharp
 using System.ComponentModel.DataAnnotations;
@@ -321,11 +350,14 @@ public partial class RegistrationViewModel : BindableValidator
 }
 ```
 
-生成された setter は値を設定した後、自動的に `ValidateProperty(value, nameof(Property))` を呼び出します。バリデーションエラーはプロパティごとに追跡され、エラー状態が変化すると `ErrorsChanged` イベントが発生します。
+`SetProperty` が成功して依存プロパティに通知した後、格納済みの値を検証してから明示的にコマンドを更新します。
 
 クラスレベルでの使用は、すべての `[ObservableProperty]` メンバーにバリデーションを適用します：
 
 ```csharp
+using System.ComponentModel.DataAnnotations;
+using Prism.SourceGenerators;
+
 [NotifyDataErrorInfo]
 public partial class FormViewModel : BindableValidator
 {
@@ -349,8 +381,15 @@ public partial class FormViewModel : BindableValidator
 | PSG0004 | `[BindableBase]` を付与されたクラスは `partial` として宣言する必要があります |
 | PSG0005 | `[BindableValidator]` を付与されたクラスは `partial` として宣言する必要があります |
 | PSG0006 | `[BindableValidator]` はクラスのみサポート（struct / interface は不可） |
+| PSG0007 | `[NavigationAware]` を付与されたクラスは `partial` として宣言する必要があります |
+| PSG0008 | `[DialogAware]` を付与されたクラスは `partial` として宣言する必要があります |
+| PSG0009 | 外側の型に partial が必要です |
 | PSG1001 | `[DelegateCommand]` メソッドのシグネチャが無効です |
 | PSG1002 | `[AsyncDelegateCommand]` メソッドのシグネチャが無効です |
+| PSG1003 | コマンド名が無効または重複 |
+| PSG1004 | タイムアウトまたはキャンセル設定が無効 |
+| PSG1005 | 同期コマンドの引数が null 非許容の値型 |
+| PSG1006 | 同期コマンドの制約のない型引数は null 非許容の値型になり得ます |
 | PSG2001 | Catch ハンドラーのメンバーが見つかりません |
 | PSG2002 | Catch ハンドラーのシグネチャに互換性がありません |
 | PSG2003 | CanExecute メンバーが見つかりません |
@@ -360,22 +399,39 @@ public partial class FormViewModel : BindableValidator
 | PSG3002 | `AsyncDelegateCommand` が見つかりません。Prism.Core 8.1.97 では **`MvvmAIO.Prism.Bcl.Commands`** を追加するか、Prism 9+ にアップグレード |
 | PSG4001 | ServiceType が実装型と互換性がありません |
 | PSG4002 | ViewModelType が解決できませんでした |
-| PSG5001 | `[NotifyDataErrorInfo]` は `BindableValidator` を継承する型が必要です |
-| PSG0007 | `[NavigationAware]` を付与されたクラスは `partial` として宣言する必要があります |
-| PSG0008 | `[DialogAware]` を付与されたクラスは `partial` として宣言する必要があります |
+| PSG4003 | 名前付き Scoped 登録は未対応 |
+| PSG4004 | 遷移とダイアログで共有するビューキーまたはウィンドウキーが重複 |
+| PSG4005 | 登録型がオープン型またはアクセス不可 |
+| PSG4006 | ダイアログのモデルまたはウィンドウが Prism の制約に違反 |
+| PSG4007 | Prism 登録 API が必要 |
+| PSG4008 | 必須の ViewModelType が未指定 |
+| PSG5001 | `[NotifyDataErrorInfo]` → `BindableValidator` / `[BindableValidator]` |
+| PSG5002 | プロパティ宣言または言語バージョンが未対応 |
+| PSG5003 | 検証には public getter が必要 |
+| PSG5004 | 通知または検証メンバーが非互換 |
+| PSG5005 | プロパティ名が無効または重複 |
+| PSG5006 | 依存プロパティが無効 |
+| PSG5007 | 属性を転送できません |
 | PSG6001 | フィールド付き `[ObservableProperty]` を partial property に変換することを推奨（C# 13+、Info） |
 | PSG7001 | アクセス可能な `IRegionManager` が見つかりません（`[NavigateCommand]` / `[NavigateOnChanged]`） |
 | PSG7002–PSG7005 | `[NavigateCommand]` / `[NavigateOnChanged]` の属性検証 |
 | PSG7006–PSG7008 | `[FromNavigationParameter]` — 無効なターゲット、`[ObservableProperty]` 不足、空の Key |
+| PSG7009 | Prism ナビゲーション API が必要 |
+| PSG7010 | 遷移先パスが無効 |
+| PSG7011 | パラメーターの書き込み不可または隠蔽 |
 | PSG7101–PSG7102 | `[ShowDialogCommand]` — `IDialogService` またはダイアログ `Name` 不足 |
 | PSG7103–PSG7105 | `[FromDialogParameter]` — 無効なターゲット、`[ObservableProperty]` 不足、空の Key |
+| PSG7106 | Prism ダイアログ API が必要 |
+| PSG7107 | Prism 8 ダイアログの Title が非互換 |
 
 > **クイックフィックス：** PSG0001～PSG0005 にはすべて IDE のコードフィックスが用意されており、欠落している `partial` 修飾子を自動的に挿入します（波線上で Ctrl+. / Alt+Enter を押すか、「ドキュメント/プロジェクト/ソリューション内のすべての問題を修正」でコードベース全体に一括適用できます）。
 
 ## インストール
 
+インストール例は公開済みの 0.8.2 です。[未公開の変更](CHANGELOG.md#unreleased) はローカルでビルドしてください。ライブラリの再パッケージ時には Core がアプリに届くよう依存関係を保持します。
+
 ```xml
-<PackageReference Include="MvvmAIO.Prism.SourceGenerators" Version="0.8.1" />
+<PackageReference Include="MvvmAIO.Prism.SourceGenerators" Version="0.8.2" />
 ```
 
 または:
@@ -404,12 +460,12 @@ dotnet build Prism.SourceGenerators.slnx
 dotnet run --project build/_build.csproj -- --target Ci --configuration Release
 
 # NuGet パッケージを作成（必要に応じてバージョン上書き）
-dotnet run --project build/_build.csproj -- --target Pack --configuration Release --version 0.2.0
+dotnet run --project build/_build.csproj -- --target Pack --configuration Release
 ```
 
 NuGet リリースについては [Trusted Publishing](docs/PUBLISHING.md) を参照してください。
 
 ## 要件
 
-- .NET 10 SDK
+- .NET 8 SDK + .NET 10 SDK
 - Visual Studio 2022 17.13+ / Rider / VS Code with C# Dev Kit（`.slnx` サポート）

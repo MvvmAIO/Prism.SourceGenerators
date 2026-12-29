@@ -15,7 +15,7 @@ internal static class NavigationAwareSyntax
         CSharpParseOptions options = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview);
         string ns = info.RegionsNamespace;
         string navigationContext = $"global::{ns}.NavigationContext";
-        string navigationAware = $"global::{ns}.INavigationAware";
+        string navigationAware = $"global::{ns}.{info.InterfaceName}";
 
         // Build the OnNavigatedTo body with parameter binding injection
         string onNavigatedToBody = BuildOnNavigatedToBody(info.ParameterBindings.AsImmutableArray());
@@ -48,26 +48,35 @@ internal static class NavigationAwareSyntax
                     options: options)
                 ?? throw new InvalidOperationException("Failed to parse OnNavigatedToCore."),
             ParseMemberDeclaration(
-                    $"private partial bool IsNavigationTargetCore({navigationContext} navigationContext);",
-                    options: options)
-                ?? throw new InvalidOperationException("Failed to parse IsNavigationTargetCore declaration."),
-            ParseMemberDeclaration(
-                    $$"""
-                    private partial bool IsNavigationTargetCore({{navigationContext}} navigationContext) => true;
-                    """,
-                    options: options)
-                ?? throw new InvalidOperationException("Failed to parse IsNavigationTargetCore."),
-            ParseMemberDeclaration(
                     $"partial void OnNavigatedFromCore({navigationContext} navigationContext);",
                     options: options)
                 ?? throw new InvalidOperationException("Failed to parse OnNavigatedFromCore."),
         ];
 
+        var declarations = ImmutableArray.Create(members);
+        if (CreateDecision(info.Decision, $"IsNavigationTargetCore({navigationContext} navigationContext)", options) is { } decision)
+        {
+            declarations = declarations.Add(decision);
+        }
+
         BaseListSyntax baseList = BaseList(
             SingletonSeparatedList<BaseTypeSyntax>(
                 SimpleBaseType(ParseTypeName(navigationAware))));
 
-        return info.Hierarchy.GetCompilationUnit(ImmutableArray.Create(members), baseList);
+        return info.Hierarchy.GetCompilationUnit(declarations, baseList);
+    }
+
+    internal static MemberDeclarationSyntax? CreateDecision(DecisionHook hook, string signature, CSharpParseOptions options)
+    {
+        string? source = hook switch
+        {
+            DecisionHook.Declare => $"private partial bool {signature};",
+            DecisionHook.Implement => $"private partial bool {signature} => true;",
+            DecisionHook.Default => $"private bool {signature} => true;",
+            _ => null
+        };
+        return source is null ? null : ParseMemberDeclaration(source, options: options)
+            ?? throw new InvalidOperationException("Failed to parse decision hook.");
     }
 
     /// <summary>

@@ -29,7 +29,7 @@ partial record TypedConstantInfo
     {
         if (arg.IsNull)
         {
-            return new Null();
+            return new Null(arg.Type?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat));
         }
 
         if (arg.Kind == TypedConstantKind.Array)
@@ -95,7 +95,9 @@ partial record TypedConstantInfo
             // Handle all other constant literals normally
             info = operation.ConstantValue.Value switch
             {
-                null => new Null(),
+                // Keep the type of an explicit null cast so overloaded constructors
+                // resolve identically in the generated file.
+                null => new Null(operation.Type?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)),
                 string text => new Primitive.String(text),
                 bool flag => new Primitive.Boolean(flag),
                 byte b => new Primitive.Of<byte>(b),
@@ -109,10 +111,10 @@ partial record TypedConstantInfo
                 uint ui => new Primitive.Of<uint>(ui),
                 ulong ul => new Primitive.Of<ulong>(ul),
                 ushort ush => new Primitive.Of<ushort>(ush),
-                _ => throw new ArgumentException("Invalid primitive type")
+                _ => null
             };
 
-            return true;
+            return info is not null;
         }
 
         if (operation is ITypeOfOperation typeOfOperation)

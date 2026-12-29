@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
 using Microsoft.CodeAnalysis;
@@ -18,11 +19,11 @@ namespace Prism.SourceGenerators;
 /// Attributes are supplied by the <c>MvvmAIO.Prism.Core</c> assembly (referenced by the <c>MvvmAIO.Prism.SourceGenerators</c> NuGet package).
 /// Supports two usage modes:
 /// <list type="bullet">
-/// <item><b>Field target</b> (all C# versions): Apply <c>[ObservableProperty]</c> to a private field to generate
+/// <item><b>Field target</b> (C# 7.3+): Apply <c>[ObservableProperty]</c> to a private field to generate
 /// a property (default <c>public</c>; optional <c>PropertyAccess</c> on the attribute) that calls
 /// <c>SetProperty</c> in the setter.</item>
 /// <item><b>Partial property target</b> (C# 13+): Apply <c>[ObservableProperty]</c> to a <c>partial</c> property
-/// to generate the implementing declaration using the <c>field</c> keyword (semi-auto property).</item>
+/// to generate the implementing declaration using explicit storage on C# 13 and <c>field</c> where available.</item>
 /// </list>
 /// For any type with <c>[ObservableProperty]</c> members, setters always emit a guarded <c>RaisePropertyChanging</c> call.
 /// If the type hierarchy does not already implement <c>INotifyPropertyChanging</c> (and the type is not covered by generated <c>[BindableBase]</c> companion output), <see cref="PropertyChangingGenerator"/> adds <c>*.ObservablePropertyChanging.g.cs</c> with the interface and helpers.
@@ -39,12 +40,11 @@ public sealed class ObservablePropertyGenerator : IIncrementalGenerator
     private const string NotifyDataErrorInfoAttributeName = "Prism.SourceGenerators.NotifyDataErrorInfoAttribute";
     private const string FromNavigationParameterAttributeName = "Prism.SourceGenerators.FromNavigationParameterAttribute";
     private const string FromDialogParameterAttributeName = "Prism.SourceGenerators.FromDialogParameterAttribute";
-    private const string BindableValidatorMetadataName = "Prism.SourceGenerators.BindableValidator";
 
     /// <inheritdoc/>
     public void Initialize(IncrementalGeneratorInitializationContext context)
     {
-        // --- Pipeline 1: Field targets (traditional, all C# versions) ---
+        // --- Pipeline 1: Field targets (traditional, C# 7.3+) ---
         IncrementalValuesProvider<Result<PropertyGenerationInfo>> fieldInfos =
             context.SyntaxProvider
                 .ForAttributeWithMetadataName(
@@ -63,7 +63,7 @@ public sealed class ObservablePropertyGenerator : IIncrementalGenerator
 
         RegisterDiagnosticsAndSource(context, fieldInfos);
 
-        // --- Pipeline 2: Property targets (partial property + field keyword, C# 13+) ---
+        // --- Pipeline 2: Property targets (partial property, C# 13+) ---
         IncrementalValuesProvider<Result<PropertyGenerationInfo>> propertyInfos =
             context.SyntaxProvider
                 .ForAttributeWithMetadataName(
@@ -99,16 +99,7 @@ public sealed class ObservablePropertyGenerator : IIncrementalGenerator
                 .Select(static (item, _) => item.Value!),
             static (context, info) =>
             {
-                string accessModifier = GetAccessModifierString(info.DeclaredAccessibility);
-                string setterModifier = info.SetterAccessibility != Accessibility.NotApplicable
-                    ? GetAccessModifierString(info.SetterAccessibility) + " "
-                    : "";
-
-                CompilationUnitSyntax compilationUnit = ObservablePropertySyntax.CreateCompilationUnit(
-                    info,
-                    accessModifier,
-                    setterModifier);
-
+                CompilationUnitSyntax compilationUnit = ObservablePropertySyntax.CreateCompilationUnit(info);
                 context.AddSource(
                     $"{info.Hierarchy.FilenameHint}.{info.PropertyName}.g.cs",
                     compilationUnit);
@@ -121,12 +112,7 @@ public sealed class ObservablePropertyGenerator : IIncrementalGenerator
         IFieldSymbol fieldSymbol = (IFieldSymbol)context.TargetSymbol;
         INamedTypeSymbol containingType = fieldSymbol.ContainingType;
 
-        bool isPartial = containingType.DeclaringSyntaxReferences
-            .Select(r => r.GetSyntax(token))
-            .OfType<TypeDeclarationSyntax>()
-            .Any(static t => t.Modifiers.Any(SyntaxKind.PartialKeyword));
-
-        if (!isPartial)
+        if (!IsPartial(containingType, token))
         {
             return new Result<PropertyGenerationInfo>(
                 default!,
@@ -138,32 +124,36 @@ public sealed class ObservablePropertyGenerator : IIncrementalGenerator
         }
 
         string fieldName = fieldSymbol.Name;
+        if (!IsWritable(fieldSymbol))
+            return InvalidProperty(context.TargetNode, "annotate a writable field on an instance type");
+
         string propertyName = NamingHelpers.GetPropertyNameFromField(fieldName);
+        if (!HasValidName(fieldSymbol, propertyName, token))
+        {
+            return new(default!, ImmutableArray.Create(DiagnosticInfo.Create(
+                ObservableDiagnostics.InvalidName, fieldSymbol, fieldName, propertyName)));
+        }
+        string storage = (fieldSymbol.IsStatic ? containingType.GetFullyQualifiedName() : "this") + "." + Escape(fieldName);
         string fieldType = fieldSymbol.Type.GetFullyQualifiedNameWithNullabilityAnnotations();
         HierarchyInfo hierarchy = HierarchyInfo.From(containingType);
-        ImmutableArray<string> notifyProps = CollectNotifyPropertyChangedFor(fieldSymbol);
-        ImmutableArray<string> notifyCommands = CollectNotifyCanExecuteChangedFor(fieldSymbol);
-        ImmutableArray<DiagnosticInfo> commandDiagnostics = ValidateCanExecuteCommands(notifyCommands, containingType, fieldSymbol);
-        ImmutableArray<string> forwardedAttributes = CollectForwardedAttributesFromField(
-            (VariableDeclaratorSyntax)context.TargetNode, context.SemanticModel, token);
+        var diagnostics = ImmutableArray.CreateBuilder<DiagnosticInfo>();
+        if (!ValidateHelpers(fieldSymbol, fieldSymbol.Type, context.SemanticModel.Compilation, diagnostics, token))
+            return new(default!, ImmutableArray<DiagnosticInfo>.Empty);
+        var notifyProps = CollectTargets(fieldSymbol, context.SemanticModel.Compilation, false, diagnostics, token);
+        var notifyCommands = CollectTargets(fieldSymbol, context.SemanticModel.Compilation, true, diagnostics, token);
+        var field = (FieldDeclarationSyntax)context.TargetNode.Parent!.Parent!;
+        ImmutableArray<string> forwardedAttributes = CollectForwardedAttributes(
+            field.AttributeLists, AttributeTargets.Property, context.SemanticModel, token, diagnostics);
 
-        Accessibility generatedPropertyAccessibility = GetFieldTargetPropertyAccessibility(
-            fieldSymbol,
-            context.SemanticModel.Compilation);
+        Accessibility generatedPropertyAccessibility = ReadPropertyAccessFromObservablePropertyAttribute(context.Attributes[0]);
 
-        bool notifyDataErrorInfo = HasNotifyDataErrorInfo(fieldSymbol, containingType);
-        ImmutableArray<DiagnosticInfo> validationDiagnostics = ValidateNotifyDataErrorInfo(
-            notifyDataErrorInfo, containingType, fieldSymbol, context.SemanticModel.Compilation);
-
-        if (!validationDiagnostics.IsEmpty)
-            notifyDataErrorInfo = false;
-
-        ImmutableArray<DiagnosticInfo> allDiagnostics = commandDiagnostics.AddRange(validationDiagnostics);
+        bool notifyDataErrorInfo = ShouldValidate(
+            fieldSymbol, generatedPropertyAccessibility, context.SemanticModel.Compilation, diagnostics);
 
         return new Result<PropertyGenerationInfo>(
-            new PropertyGenerationInfo(hierarchy, fieldName, propertyName, fieldType,
-                IsPartialProperty: false, generatedPropertyAccessibility, Accessibility.NotApplicable, notifyProps, notifyCommands, forwardedAttributes, notifyDataErrorInfo),
-            allDiagnostics);
+            new PropertyGenerationInfo(hierarchy, storage, null, propertyName, fieldType,
+                GetAccessModifierString(generatedPropertyAccessibility), "get", "set", notifyProps, notifyCommands, forwardedAttributes, notifyDataErrorInfo),
+            diagnostics.ToImmutable());
     }
 
     private static Result<PropertyGenerationInfo> ExtractPropertyInfo(
@@ -173,12 +163,7 @@ public sealed class ObservablePropertyGenerator : IIncrementalGenerator
         INamedTypeSymbol containingType = propertySymbol.ContainingType;
 
         // Check containing type is partial
-        bool isTypePartial = containingType.DeclaringSyntaxReferences
-            .Select(r => r.GetSyntax(token))
-            .OfType<TypeDeclarationSyntax>()
-            .Any(static t => t.Modifiers.Any(SyntaxKind.PartialKeyword));
-
-        if (!isTypePartial)
+        if (!IsPartial(containingType, token))
         {
             return new Result<PropertyGenerationInfo>(
                 default!,
@@ -208,253 +193,351 @@ public sealed class ObservablePropertyGenerator : IIncrementalGenerator
         string fieldType = propertySymbol.Type.GetFullyQualifiedNameWithNullabilityAnnotations();
         HierarchyInfo hierarchy = HierarchyInfo.From(containingType);
 
-        Accessibility setterAccessibility = propertySymbol.SetMethod?.DeclaredAccessibility ?? Accessibility.NotApplicable;
-        if (setterAccessibility == propertySymbol.DeclaredAccessibility)
-            setterAccessibility = Accessibility.NotApplicable;
+        Compilation compilation = context.SemanticModel.Compilation;
+        bool supportsField = compilation.SupportsFieldKeyword();
+        if (UnsupportedShape(propertySymbol, propertySyntax, supportsField, out var location) is { } reason)
+            return InvalidProperty(location, reason);
+        var accessors = propertySyntax.AccessorList!;
+        string modifiers = string.Join(" ", propertySyntax.Modifiers.Select(static m => m.Text));
+        string getter = AccessorSignature(accessors.Accessors.First(static a => a.IsKind(SyntaxKind.GetAccessorDeclaration)));
+        string setter = AccessorSignature(accessors.Accessors.First(static a => !a.IsKind(SyntaxKind.GetAccessorDeclaration)));
+        string? generatedField = null;
+        if (!supportsField)
+        {
+            generatedField = "__psg_" + propertyName;
+            // Vary only the prefix. Appending a suffix could steal the storage of Name_.
+            int index = 0;
+            while (StorageNameTaken(containingType, generatedField, token))
+                generatedField = "__psg" + (++index).ToString(System.Globalization.CultureInfo.InvariantCulture) + "_" + propertyName;
+        }
 
-        ImmutableArray<string> notifyProps = CollectNotifyPropertyChangedFor(propertySymbol);
-        ImmutableArray<string> notifyCommands = CollectNotifyCanExecuteChangedFor(propertySymbol);
-        ImmutableArray<DiagnosticInfo> commandDiagnostics = ValidateCanExecuteCommands(notifyCommands, containingType, propertySymbol);
-        ImmutableArray<string> forwardedAttributes = CollectForwardedAttributesFromProperty(
-            propertySyntax, context.SemanticModel, token);
-
-        bool notifyDataErrorInfo = HasNotifyDataErrorInfo(propertySymbol, containingType);
-        ImmutableArray<DiagnosticInfo> validationDiagnostics = ValidateNotifyDataErrorInfo(
-            notifyDataErrorInfo, containingType, propertySymbol, context.SemanticModel.Compilation);
-
-        if (!validationDiagnostics.IsEmpty)
-            notifyDataErrorInfo = false;
-
-        ImmutableArray<DiagnosticInfo> allDiagnostics = commandDiagnostics.AddRange(validationDiagnostics);
+        var diagnostics = ImmutableArray.CreateBuilder<DiagnosticInfo>();
+        if (!ValidateHelpers(propertySymbol, propertySymbol.Type, compilation, diagnostics, token))
+            return new(default!, ImmutableArray<DiagnosticInfo>.Empty);
+        var notifyProps = CollectTargets(propertySymbol, compilation, false, diagnostics, token);
+        var notifyCommands = CollectTargets(propertySymbol, compilation, true, diagnostics, token);
+        // Property metadata is already shared. Only explicit field-targeted attributes
+        // require forwarding when we supply storage ourselves instead of using field.
+        var storageAttributes = supportsField ? ImmutableArray<string>.Empty : CollectForwardedAttributes(
+            propertySyntax.AttributeLists, AttributeTargets.Field, context.SemanticModel, token, diagnostics);
+        bool notifyDataErrorInfo = ShouldValidate(
+            propertySymbol, propertySymbol.GetMethod!.DeclaredAccessibility, context.SemanticModel.Compilation, diagnostics);
 
         return new Result<PropertyGenerationInfo>(
-            new PropertyGenerationInfo(hierarchy, propertyName, propertyName, fieldType,
-                IsPartialProperty: true, propertySymbol.DeclaredAccessibility, setterAccessibility, notifyProps, notifyCommands, forwardedAttributes, notifyDataErrorInfo),
-            allDiagnostics);
+            new PropertyGenerationInfo(hierarchy, supportsField ? "field" : "this." + generatedField,
+                generatedField, propertyName, fieldType, modifiers, getter, setter, notifyProps, notifyCommands,
+                storageAttributes, notifyDataErrorInfo),
+            diagnostics.ToImmutable());
     }
 
-    private static ImmutableArray<string> CollectNotifyPropertyChangedFor(ISymbol symbol) =>
-        CollectNamesFromAttribute(symbol, NotifyPropertyChangedForAttributeName);
-
-    private static ImmutableArray<string> CollectNotifyCanExecuteChangedFor(ISymbol symbol) =>
-        CollectNamesFromAttribute(symbol, NotifyCanExecuteChangedForAttributeName);
-
-    private static ImmutableArray<string> CollectNamesFromAttribute(ISymbol symbol, string attributeFullName)
+    // Other generators resolve observable properties before their generated declarations
+    // are visible. Share the exact storage and declaration checks with those lookups.
+    internal static bool CanGenerateField(
+        IFieldSymbol field, System.Threading.CancellationToken token, Compilation compilation)
     {
-        ImmutableArray<string>.Builder? builder = null;
+        if (field.ContainingType.TypeKind != TypeKind.Class || !IsWritable(field)
+            || !IsPartial(field.ContainingType, token)
+            || !HasValidName(field, NamingHelpers.GetPropertyNameFromField(field.Name), token)
+            || field.GetAttributes().FirstOrDefault(static a => a.AttributeClass?.ToDisplayString() == AttributeName) is not { } attribute)
+            return false;
 
-        foreach (AttributeData attr in symbol.GetAttributes())
+        return HasRequiredHelpers(field, field.Type,
+            ReadPropertyAccessFromObservablePropertyAttribute(attribute), compilation, token);
+    }
+
+    private static bool HasRequiredHelpers(ISymbol member, ITypeSymbol type, Accessibility getter,
+        Compilation compilation, System.Threading.CancellationToken token)
+    {
+        // Looking up a sibling must never recurse through its own dependent notifications.
+        var diagnostics = ImmutableArray.CreateBuilder<DiagnosticInfo>();
+        if (!ValidateHelpers(member, type, compilation, diagnostics, token))
+            return false;
+        ShouldValidate(member, getter, compilation, diagnostics);
+        return !diagnostics.Any(static d => d.Descriptor.DefaultSeverity == DiagnosticSeverity.Error);
+    }
+
+    private static bool IsPartial(INamedTypeSymbol type, System.Threading.CancellationToken token) =>
+        type.DeclaringSyntaxReferences.Any(r => r.GetSyntax(token) is TypeDeclarationSyntax declaration
+            && declaration.Modifiers.Any(SyntaxKind.PartialKeyword));
+
+    private static bool IsWritable(IFieldSymbol field) =>
+        field.Name.Length != 0 && !field.IsReadOnly && !field.IsConst && !field.ContainingType.IsStatic;
+
+    private static bool HasValidName(IFieldSymbol field, string name, System.Threading.CancellationToken token) =>
+        SyntaxFacts.IsValidIdentifier(name) && name != field.ContainingType.Name
+        && field.ContainingType.GetMembers(name).IsEmpty && !ConflictsWithOtherField(field, name, token);
+
+    internal static bool CanImplementProperty(
+        IPropertySymbol property, Compilation compilation, System.Threading.CancellationToken token) =>
+        property.ContainingType.TypeKind == TypeKind.Class && IsPartial(property.ContainingType, token)
+        && property.HasAttributeWithFullyQualifiedMetadataName(AttributeName)
+        && property.DeclaringSyntaxReferences.Any(r => r.GetSyntax(token) is PropertyDeclarationSyntax syntax
+            && syntax.Modifiers.Any(SyntaxKind.PartialKeyword)
+            && UnsupportedShape(property, syntax, compilation.SupportsFieldKeyword(), out _) is null)
+        && HasRequiredHelpers(property, property.Type, property.GetMethod!.DeclaredAccessibility, compilation, token);
+
+    private static string? UnsupportedShape(
+        IPropertySymbol propertySymbol, PropertyDeclarationSyntax propertySyntax, bool supportsField, out SyntaxNode location)
+    {
+        location = propertySyntax;
+        var language = ((CSharpParseOptions)propertySyntax.SyntaxTree.Options).LanguageVersion;
+
+        if ((int)language < 1300 || (language == LanguageVersion.Preview && !supportsField))
+            return "use a C# 13 or newer compiler, or annotate a field";
+
+        if (!supportsField && propertySyntax.Initializer is { } initializer)
         {
-            if (attr.AttributeClass?.ToDisplayString() != attributeFullName)
+            location = initializer;
+            return "an initializer requires C# 14 or a compiler supporting preview field-backed properties; use a field or initialize in the constructor";
+        }
+
+        if (propertySymbol.IsStatic || propertySymbol.IsAbstract || propertySymbol.IsExtern
+            || propertySymbol.GetMethod is null || propertySymbol.SetMethod is null
+            || propertySyntax.ExplicitInterfaceSpecifier is not null
+            || propertySyntax.AccessorList is not { } accessors
+            || accessors.Accessors.Count != 2
+            || accessors.Accessors.Any(static a => a.Body is not null || a.ExpressionBody is not null))
+            return "declare an instance partial property with get and set or init accessors";
+
+        return null;
+    }
+
+    private static string AccessorSignature(AccessorDeclarationSyntax accessor) =>
+        string.Join(" ", accessor.Modifiers.Select(static m => m.Text).Append(accessor.Keyword.Text));
+
+    internal static string Escape(string identifier) =>
+        identifier == "field" || SyntaxFacts.GetKeywordKind(identifier) != SyntaxKind.None ? "@" + identifier : identifier;
+
+    private static Result<PropertyGenerationInfo> InvalidProperty(SyntaxNode node, string reason) =>
+        new(default!, ImmutableArray.Create(DiagnosticInfo.Create(ObservableDiagnostics.UnsupportedProperty, node, reason)));
+
+    private static bool StorageNameTaken(
+        INamedTypeSymbol type, string name, System.Threading.CancellationToken token)
+    {
+        if (!type.GetMembers(name).IsEmpty)
+            return true;
+        foreach (var method in type.GetMembers().OfType<IMethodSymbol>())
+        {
+            token.ThrowIfCancellationRequested();
+            foreach (var attr in method.GetAttributes())
+            {
+                if (attr.AttributeClass?.ToDisplayString() is not (DelegateCommandAttributeName
+                    or AsyncDelegateCommandAttributeName or RegionNavigationMetadataExtractor.NavigateCommandAttributeMetadataName
+                    or DialogServiceCommandMetadataExtractor.ShowDialogCommandAttributeMetadataName))
+                    continue;
+                string command = DelegateCommandGenerator.GetCommandName(method, attr);
+                if (command == name || command.Length != 0 && NamingHelpers.GetBackingFieldName(command) == name)
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool ConflictsWithOtherField(IFieldSymbol field, string propertyName, System.Threading.CancellationToken token)
+    {
+        foreach (ISymbol member in field.ContainingType.GetMembers())
+        {
+            token.ThrowIfCancellationRequested();
+            if (member is IFieldSymbol { IsImplicitlyDeclared: false } other && other.Name.Length > 0
+                && !SymbolEqualityComparer.Default.Equals(field, other)
+                && NamingHelpers.GetPropertyNameFromField(other.Name) == propertyName
+                && other.HasAttributeWithFullyQualifiedMetadataName(AttributeName))
+                return true;
+        }
+        return false;
+    }
+
+    private static ImmutableArray<string> CollectTargets(
+        ISymbol member,
+        Compilation compilation,
+        bool commands,
+        ImmutableArray<DiagnosticInfo>.Builder diagnostics,
+        System.Threading.CancellationToken token)
+    {
+        var attributeName = commands ? NotifyCanExecuteChangedForAttributeName : NotifyPropertyChangedForAttributeName;
+        var targets = ImmutableArray.CreateBuilder<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (AttributeData attr in member.GetAttributes())
+        {
+            if (attr.AttributeClass?.ToDisplayString() != attributeName)
                 continue;
 
-            if (attr.ConstructorArguments.Length >= 1 && attr.ConstructorArguments[0].Value is string firstName)
+            foreach (string name in attr.GetStringArguments())
             {
-                builder ??= ImmutableArray.CreateBuilder<string>();
-                builder.Add(firstName);
+                if (!seen.Add(name))
+                    continue;
 
-                if (attr.ConstructorArguments.Length >= 2 && !attr.ConstructorArguments[1].IsNull)
+                if (SyntaxFacts.IsValidIdentifier(name)
+                    && TryGetTarget(member.ContainingType, name, commands, compilation, token, out string target))
                 {
-                    foreach (var item in attr.ConstructorArguments[1].Values)
+                    targets.Add(target);
+                    continue;
+                }
+
+                diagnostics.Add(DiagnosticInfo.Create(
+                    commands ? DiagnosticDescriptors.NotifyCanExecuteChangedForCommandNotFound : ObservableDiagnostics.InvalidTarget,
+                    member, name, member.ContainingType.Name));
+            }
+        }
+        return targets.ToImmutable();
+    }
+
+    private static bool TryGetTarget(
+        INamedTypeSymbol type, string name, bool commands, Compilation compilation, System.Threading.CancellationToken token,
+        out string target)
+    {
+        target = commands ? "this." + Escape(name) + "?" : Escape(name);
+        for (INamedTypeSymbol? current = type; current is not null; current = current.BaseType)
+        {
+            var declared = current.GetMembers(name);
+            if (!declared.IsEmpty)
+            {
+                foreach (var symbol in declared)
+                {
+                    if (!compilation.IsSymbolAccessibleWithin(symbol, type))
+                        continue;
+                    if (!commands)
+                        return symbol is IFieldSymbol || symbol is IPropertySymbol property
+                            && (!property.HasAttributeWithFullyQualifiedMetadataName(AttributeName)
+                                || property.DeclaringSyntaxReferences.IsEmpty
+                                || CanImplementProperty(property, compilation, token));
+                    ITypeSymbol? commandType = symbol switch
                     {
-                        if (item.Value is string otherName)
-                            builder.Add(otherName);
+                        IPropertySymbol { GetMethod: { } getter } p when compilation.IsSymbolAccessibleWithin(getter, type) => p.Type,
+                        IFieldSymbol field => field.Type,
+                        _ => null,
+                    };
+                    if (commandType is null || !CanRefreshCommand(commandType, type, compilation))
+                        continue;
+                    string receiver = symbol.IsStatic ? type.GetFullyQualifiedName() : "this";
+                    target = receiver + "." + Escape(name) + (commandType.IsValueType ? "" : "?");
+                    return true;
+                }
+                return false;
+            }
+
+            foreach (ISymbol member in current.GetMembers())
+            {
+                token.ThrowIfCancellationRequested();
+                if (commands && member is IMethodSymbol method)
+                {
+                    foreach (var attribute in method.GetAttributes())
+                    {
+                        if (DelegateCommandGenerator.GetCommandName(method, attribute) != name)
+                            continue;
+
+                        // A matching attribute may still be blocked by its producer's diagnostics.
+                        bool generated = attribute.AttributeClass?.ToDisplayString() switch
+                        {
+                            DelegateCommandAttributeName or AsyncDelegateCommandAttributeName =>
+                                DelegateCommandGenerator.CanGenerateCommand(method, attribute, compilation, token),
+                            RegionNavigationMetadataExtractor.NavigateCommandAttributeMetadataName =>
+                                RegionNavigationMetadataExtractor.CanGenerateCommand(method, attribute, compilation, token),
+                            DialogServiceCommandMetadataExtractor.ShowDialogCommandAttributeMetadataName =>
+                                DialogServiceCommandMetadataExtractor.CanGenerateCommand(method, attribute, compilation, token),
+                            _ => false,
+                        };
+                        if (generated)
+                            return true;
                     }
+                }
+                else if (!commands && member is IFieldSymbol { IsImplicitlyDeclared: false } field
+                    && field.Name.Length > 0 && NamingHelpers.GetPropertyNameFromField(field.Name) == name
+                    && field.GetAttributes().FirstOrDefault(static a => a.AttributeClass?.ToDisplayString() == AttributeName) is { } attribute)
+                {
+                    return CanGenerateField(field, token, compilation)
+                        && (SymbolEqualityComparer.Default.Equals(current, type)
+                            || ReadPropertyAccessFromObservablePropertyAttribute(attribute) != Accessibility.Private);
                 }
             }
         }
-
-        return builder?.ToImmutable() ?? ImmutableArray<string>.Empty;
+        return false;
     }
 
-    private static ImmutableArray<DiagnosticInfo> ValidateCanExecuteCommands(
-        ImmutableArray<string> commandNames,
-        INamedTypeSymbol containingType,
-        ISymbol attributedSymbol)
+    private static bool CanRefreshCommand(ITypeSymbol command, INamedTypeSymbol within, Compilation compilation)
     {
-        if (commandNames.IsDefaultOrEmpty)
-            return ImmutableArray<DiagnosticInfo>.Empty;
-
-        ImmutableArray<DiagnosticInfo>.Builder? builder = null;
-
-        foreach (string commandName in commandNames)
+        if (command.TypeKind == TypeKind.Dynamic)
+            return true;
+        for (var current = command; current is not null; current = current.BaseType)
         {
-            if (CommandMemberExists(containingType, commandName))
+            if (HasRefreshMethod(current))
+                return true;
+        }
+        return command.TypeKind == TypeKind.Interface && command.AllInterfaces.Any(HasRefreshMethod);
+
+        bool HasRefreshMethod(ITypeSymbol type) =>
+            type.GetMembers("RaiseCanExecuteChanged").OfType<IMethodSymbol>().Any(m =>
+                !m.IsStatic && m.Arity == 0 && m.Parameters.All(static p => p.IsOptional || p.IsParams)
+                && compilation.IsSymbolAccessibleWithin(m, within, command));
+    }
+
+    private static ImmutableArray<string> CollectForwardedAttributes(
+        SyntaxList<AttributeListSyntax> lists,
+        AttributeTargets target,
+        SemanticModel semanticModel,
+        System.Threading.CancellationToken token,
+        ImmutableArray<DiagnosticInfo>.Builder diagnostics)
+    {
+        var forwarded = ImmutableArray.CreateBuilder<string>();
+        var seen = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+        foreach (AttributeListSyntax list in lists)
+        {
+            if (target == AttributeTargets.Field
+                ? list.Target?.Identifier.IsKind(SyntaxKind.FieldKeyword) != true
+                : list.Target is not null && !list.Target.Identifier.IsKind(SyntaxKind.PropertyKeyword))
                 continue;
 
-            builder ??= ImmutableArray.CreateBuilder<DiagnosticInfo>();
-            builder.Add(DiagnosticInfo.Create(
-                DiagnosticDescriptors.NotifyCanExecuteChangedForCommandNotFound,
-                attributedSymbol,
-                commandName,
-                containingType.Name));
+            foreach (AttributeSyntax attribute in list.Attributes)
+            {
+                token.ThrowIfCancellationRequested();
+                INamedTypeSymbol? type = ResolveAttributeType(attribute, semanticModel, token);
+                if (type is null)
+                {
+                    if (list.Target is not null)
+                        diagnostics.Add(DiagnosticInfo.Create(ObservableDiagnostics.InvalidAttribute, attribute, attribute.Name.ToString()));
+                    continue;
+                }
+
+                if (IsGeneratorOwnedObservablePropertyAttribute(type.GetFullyQualifiedName()))
+                    continue;
+
+                if (!SupportsTarget(type, target, out bool multiple))
+                {
+                    if (list.Target is not null)
+                        diagnostics.Add(DiagnosticInfo.Create(ObservableDiagnostics.InvalidAttribute, attribute, type.Name));
+                    continue;
+                }
+
+                if ((!multiple && !seen.Add(type)) ||
+                    !TryRenderAttribute(attribute, type, semanticModel, token, out string rendered))
+                {
+                    diagnostics.Add(DiagnosticInfo.Create(ObservableDiagnostics.InvalidAttribute, attribute, type.Name));
+                    continue;
+                }
+                forwarded.Add(rendered);
+            }
         }
 
-        return builder?.ToImmutable() ?? ImmutableArray<DiagnosticInfo>.Empty;
+        return forwarded.ToImmutable();
     }
 
-    private static bool CommandMemberExists(INamedTypeSymbol type, string commandName)
+    private static bool SupportsTarget(INamedTypeSymbol type, AttributeTargets target, out bool multiple)
     {
-        // Walk type + base types looking for an existing member with this name (e.g. user-defined SaveCommand).
+        multiple = false;
         for (INamedTypeSymbol? current = type; current is not null; current = current.BaseType)
         {
-            if (current.GetMembers(commandName).Length > 0)
-                return true;
-        }
-
-        // Otherwise, check whether a [DelegateCommand]/[AsyncDelegateCommand] method on the type
-        // would generate this command property (including Async strip and explicit CommandName).
-        foreach (ISymbol member in type.GetMembers())
-        {
-            if (member is not IMethodSymbol method)
-                continue;
-
-            if (!TryGetEffectiveGeneratedCommandName(method, out string effectiveName))
-                continue;
-
-            if (string.Equals(effectiveName, commandName, StringComparison.Ordinal))
-                return true;
-        }
-
-        return false;
-    }
-
-    /// <summary>
-    /// Resolves the command property name a method would emit: explicit <c>CommandName</c> on
-    /// <c>[DelegateCommand]</c> / <c>[AsyncDelegateCommand]</c>, else <see cref="NamingHelpers.GetCommandName"/>.
-    /// </summary>
-    private static bool TryGetEffectiveGeneratedCommandName(IMethodSymbol method, out string commandName)
-    {
-        commandName = null!;
-        AttributeData? commandAttribute = null;
-
-        foreach (AttributeData attr in method.GetAttributes())
-        {
-            string? name = attr.AttributeClass?.ToDisplayString();
-            if (name == DelegateCommandAttributeName || name == AsyncDelegateCommandAttributeName)
+            foreach (AttributeData usage in current.GetAttributes())
             {
-                commandAttribute = attr;
-                break;
+                if (usage.AttributeClass?.ToDisplayString() != "System.AttributeUsageAttribute")
+                    continue;
+                multiple = usage.NamedArguments.Any(static pair =>
+                    pair.Key == "AllowMultiple" && pair.Value.Value is true);
+                return usage.ConstructorArguments.Length == 1
+                    && usage.ConstructorArguments[0].Value is int mask
+                    && (mask & (int)target) != 0;
             }
         }
-
-        if (commandAttribute is null)
-            return false;
-
-        string? explicitName = commandAttribute.TryGetNamedString("CommandName");
-        commandName = explicitName ?? NamingHelpers.GetCommandName(method.Name);
         return true;
-    }
-
-    /// <summary>
-    /// Collects attributes on a field that should appear on the generated property: untargeted lists and
-    /// <c>[property: …]</c>. Lists explicitly targeting <c>field</c> only are skipped; other explicit targets
-    /// (e.g. <c>method</c>) are skipped. Generator-owned attributes are excluded so DataAnnotations and similar
-    /// metadata on the field are forwarded for reflection-based APIs (e.g. <c>Validator.TryValidateObject</c>).
-    /// </summary>
-    private static ImmutableArray<string> CollectForwardedAttributesFromField(
-        VariableDeclaratorSyntax declarator,
-        SemanticModel semanticModel,
-        System.Threading.CancellationToken token)
-    {
-        if (declarator.Parent?.Parent is not FieldDeclarationSyntax field)
-            return ImmutableArray<string>.Empty;
-
-        ImmutableArray<string>.Builder? builder = null;
-
-        foreach (AttributeListSyntax list in field.AttributeLists)
-        {
-            // [field: …] stays on the user's backing field only.
-            if (list.Target is { } target && target.Identifier.IsKind(SyntaxKind.FieldKeyword))
-                continue;
-
-            // Only forward lists meant for the generated property (untargeted or [property: …]).
-            if (list.Target is { } nonPropertyTarget
-                && !nonPropertyTarget.Identifier.IsKind(SyntaxKind.PropertyKeyword))
-            {
-                continue;
-            }
-
-            foreach (AttributeSyntax attribute in list.Attributes)
-            {
-                string? rendered = RenderForwardedAttribute(attribute, semanticModel, token);
-                if (rendered is null)
-                    continue;
-
-                builder ??= ImmutableArray.CreateBuilder<string>();
-                builder.Add(rendered);
-            }
-        }
-
-        return builder?.ToImmutable() ?? ImmutableArray<string>.Empty;
-    }
-
-    /// <summary>
-    /// Collects attributes attached to a partial property declaration so they can be forwarded onto the
-    /// generated implementing declaration. Generator-owned attributes (<c>[ObservableProperty]</c>,
-    /// <c>[NotifyPropertyChangedFor]</c>, <c>[NotifyCanExecuteChangedFor]</c>, <c>[NotifyDataErrorInfo]</c>) are
-    /// omitted. Attributes inheriting from <c>System.ComponentModel.DataAnnotations.ValidationAttribute</c> are
-    /// <b>not</b> forwarded: they remain on your partial declaration only, avoiding duplicate metadata on the
-    /// generated implementing partial (CS0579). Other attributes (e.g. <c>[JsonIgnore]</c>) are still forwarded.
-    /// </summary>
-    private static ImmutableArray<string> CollectForwardedAttributesFromProperty(
-        PropertyDeclarationSyntax property,
-        SemanticModel semanticModel,
-        System.Threading.CancellationToken token)
-    {
-        ImmutableArray<string>.Builder? builder = null;
-        Compilation compilation = semanticModel.Compilation;
-
-        foreach (AttributeListSyntax list in property.AttributeLists)
-        {
-            // Partial property declarations don't permit explicit non-property targets, but be defensive.
-            if (list.Target is { } target
-                && !target.Identifier.IsKind(SyntaxKind.PropertyKeyword)
-                && !target.Identifier.IsKind(SyntaxKind.None))
-            {
-                continue;
-            }
-
-            foreach (AttributeSyntax attribute in list.Attributes)
-            {
-                INamedTypeSymbol? attributeType = ResolveAttributeType(attribute, semanticModel, token);
-                if (attributeType is not null && InheritsFromDataAnnotationsValidationAttribute(attributeType, compilation))
-                    continue;
-
-                string? rendered = RenderForwardedAttribute(attribute, semanticModel, token);
-                if (rendered is null)
-                    continue;
-
-                builder ??= ImmutableArray.CreateBuilder<string>();
-                builder.Add(rendered);
-            }
-        }
-
-        return builder?.ToImmutable() ?? ImmutableArray<string>.Empty;
-    }
-
-    /// <summary>
-    /// Returns whether <paramref name="attributeClass"/> inherits from
-    /// <c>System.ComponentModel.DataAnnotations.ValidationAttribute</c> (e.g. <c>Required</c>, <c>EmailAddress</c>).
-    /// Uses symbol equality when <see cref="Compilation.GetTypeByMetadataName"/> resolves the base type, and
-    /// falls back to fully-qualified display names on the inheritance chain so skipping still works when that
-    /// lookup returns null (some compilation / reference layouts).
-    /// </summary>
-    private static bool InheritsFromDataAnnotationsValidationAttribute(INamedTypeSymbol attributeClass, Compilation compilation)
-    {
-        INamedTypeSymbol? validationBase = compilation.GetTypeByMetadataName("System.ComponentModel.DataAnnotations.ValidationAttribute");
-        const string validationFullyQualifiedDisplay = "global::System.ComponentModel.DataAnnotations.ValidationAttribute";
-
-        for (INamedTypeSymbol? t = attributeClass; t is not null; t = t.BaseType)
-        {
-            if (validationBase is not null && SymbolEqualityComparer.Default.Equals(t, validationBase))
-                return true;
-
-            if (t.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) == validationFullyQualifiedDisplay)
-                return true;
-        }
-
-        return false;
     }
 
     private static bool IsGeneratorOwnedObservablePropertyAttribute(string fullyQualifiedMetadataName) =>
@@ -463,23 +546,34 @@ public sealed class ObservablePropertyGenerator : IIncrementalGenerator
         || fullyQualifiedMetadataName == "global::" + NotifyCanExecuteChangedForAttributeName
         || fullyQualifiedMetadataName == "global::" + NotifyDataErrorInfoAttributeName
         || fullyQualifiedMetadataName == "global::" + FromNavigationParameterAttributeName
-        || fullyQualifiedMetadataName == "global::" + FromDialogParameterAttributeName;
+        || fullyQualifiedMetadataName == "global::" + FromDialogParameterAttributeName
+        || fullyQualifiedMetadataName == "global::Prism.SourceGenerators.NavigateOnChangedAttribute";
 
-    private static string? RenderForwardedAttribute(
+    private static bool TryRenderAttribute(
         AttributeSyntax attribute,
+        INamedTypeSymbol attributeType,
         SemanticModel semanticModel,
-        System.Threading.CancellationToken token)
+        System.Threading.CancellationToken token,
+        out string rendered)
     {
-        INamedTypeSymbol? attributeType = ResolveAttributeType(attribute, semanticModel, token);
-        if (attributeType is null)
-            return null;
+        rendered = string.Empty;
+        var declaration = SyntaxFactory.Attribute(SyntaxFactory.ParseName(attributeType.GetFullyQualifiedName()));
+        if (attribute.ArgumentList is { } list)
+        {
+            foreach (AttributeArgumentSyntax argument in list.Arguments)
+            {
+                // Bind at the original site. Replaying file-local names can silently select a
+                // different constant from a base class when the generated file is compiled.
+                if (semanticModel.GetOperation(argument.Expression, token) is not { } operation
+                    || !TypedConstantInfo.TryCreate(operation, semanticModel, argument.Expression, token, out var constant))
+                    return false;
 
-        string fqn = attributeType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
-        if (IsGeneratorOwnedObservablePropertyAttribute(fqn))
-            return null;
-
-        string argsText = attribute.ArgumentList?.ToString() ?? "";
-        return $"[{fqn}{argsText}]";
+                declaration = declaration.AddArgumentListArguments(
+                    argument.WithExpression(constant.GetSyntax()).WithoutTrivia());
+            }
+        }
+        rendered = SyntaxFactory.AttributeList().AddAttributes(declaration).NormalizeWhitespace().ToFullString();
+        return true;
     }
 
     private static INamedTypeSymbol? ResolveAttributeType(
@@ -496,44 +590,19 @@ public sealed class ObservablePropertyGenerator : IIncrementalGenerator
         };
     }
 
-    private const string ObservablePropertyAttributeMetadataName = "Prism.SourceGenerators.ObservablePropertyAttribute";
-
-    /// <summary>
-    /// Reads <c>PropertyAccess</c> from the attribute on a field target. Ordinal values must stay aligned with
-    /// <c>MvvmAIO.Prism.Core</c> <c>PropertyAccess</c> (generator does not reference that assembly).
-    /// </summary>
-    private static Accessibility GetFieldTargetPropertyAccessibility(IFieldSymbol fieldSymbol, Compilation compilation)
+    internal static Accessibility ReadPropertyAccessFromObservablePropertyAttribute(AttributeData attr)
     {
-        INamedTypeSymbol? attrType = compilation.GetTypeByMetadataName(ObservablePropertyAttributeMetadataName);
-        if (attrType is null)
-            return Accessibility.Public;
-
-        foreach (AttributeData attr in fieldSymbol.GetAttributes())
-        {
-            if (!SymbolEqualityComparer.Default.Equals(attr.AttributeClass, attrType))
-                continue;
-
-            return ReadPropertyAccessFromObservablePropertyAttribute(attr);
-        }
-
-        return Accessibility.Public;
-    }
-
-    private static Accessibility ReadPropertyAccessFromObservablePropertyAttribute(AttributeData attr)
-    {
-        if (attr.ConstructorArguments.Length >= 1
-            && attr.ConstructorArguments[0] is { Value: int ctorOrdinal })
-        {
-            return MapPropertyAccessOrdinalToAccessibility(ctorOrdinal);
-        }
-
         foreach (System.Collections.Generic.KeyValuePair<string, TypedConstant> named in attr.NamedArguments)
         {
-            if (named.Key == "PropertyAccess" && named.Value.Value is int namedOrdinal)
+            if (named.Key == "PropertyAccess" && named.Value.Kind is TypedConstantKind.Enum or TypedConstantKind.Primitive
+                && named.Value.Value is int namedOrdinal)
                 return MapPropertyAccessOrdinalToAccessibility(namedOrdinal);
         }
 
-        return Accessibility.Public;
+        return attr.ConstructorArguments.Length >= 1
+            && attr.ConstructorArguments[0].Kind is TypedConstantKind.Enum or TypedConstantKind.Primitive
+            && attr.ConstructorArguments[0].Value is int ordinal
+            ? MapPropertyAccessOrdinalToAccessibility(ordinal) : Accessibility.Public;
     }
 
     private static Accessibility MapPropertyAccessOrdinalToAccessibility(int value) =>
@@ -562,82 +631,124 @@ public sealed class ObservablePropertyGenerator : IIncrementalGenerator
         };
     }
 
-    /// <summary>
-    /// Determines whether the member or its containing type has <c>[NotifyDataErrorInfo]</c>.
-    /// The attribute can be applied at field/property level or at class level.
-    /// </summary>
-    private static bool HasNotifyDataErrorInfo(ISymbol memberSymbol, INamedTypeSymbol containingType)
+    // Return false when a companion generator already reports a blocking class diagnostic.
+    private static bool ValidateHelpers(
+        ISymbol member, ITypeSymbol valueType, Compilation compilation, ImmutableArray<DiagnosticInfo>.Builder diagnostics,
+        System.Threading.CancellationToken token)
     {
-        // Check member-level attribute
-        foreach (AttributeData attr in memberSymbol.GetAttributes())
+        var type = member.ContainingType;
+        string? problem = null;
+        if (PropertyChangingAnalysis.WillGenerateChanged(type))
         {
-            if (attr.AttributeClass?.ToDisplayString() == NotifyDataErrorInfoAttributeName)
-                return true;
+            for (var current = type; current is not null && !current.DeclaringSyntaxReferences.IsEmpty; current = current.BaseType)
+            {
+                bool bindable = PropertyChangingAnalysis.EmitsBindableBase(current);
+                if (!bindable && !PropertyChangingAnalysis.WillGenerateValidator(current))
+                    continue;
+                PropertyChangingAnalysis.Resolve(current, false, compilation, token, out problem);
+                if (problem is null && bindable)
+                    PropertyChangingAnalysis.Resolve(current, true, compilation, token, out problem);
+                if (problem is not null)
+                    return false;
+            }
+            if (PropertyChangingAnalysis.BlocksGeneratedHelper(type, "SetProperty", compilation, valueType))
+                problem = "bool SetProperty<T>(ref T, T, Action, [string])";
+            else if (member.HasAttributeWithFullyQualifiedMetadataName(NotifyPropertyChangedForAttributeName)
+                && PropertyChangingAnalysis.BlocksGeneratedHelper(type, "RaisePropertyChanged", compilation))
+                problem = "RaisePropertyChanged(string)";
+        }
+        else
+        {
+            if (!PropertyChangingAnalysis.HasHelper(type, "SetProperty", compilation, valueType))
+                problem = "bool SetProperty<T>(ref T, T, Action, [string])";
+            else if (member.HasAttributeWithFullyQualifiedMetadataName(NotifyPropertyChangedForAttributeName)
+                && !PropertyChangingAnalysis.HasHelper(type, "RaisePropertyChanged", compilation))
+                problem = "RaisePropertyChanged(string)";
         }
 
-        // Check class-level attribute (walk up the hierarchy for inherited class-level)
-        for (INamedTypeSymbol? current = containingType; current is not null; current = current.BaseType)
+        if (problem is null)
+            PropertyChangingAnalysis.Resolve(type, true, compilation, token, out problem);
+
+        if (problem is not null)
+            diagnostics.Add(DiagnosticInfo.Create(ObservableDiagnostics.IncompatibleHelper, member, type.Name, problem));
+        return true;
+    }
+
+    private static bool ShouldValidate(
+        ISymbol member,
+        Accessibility getterAccessibility,
+        Compilation compilation,
+        ImmutableArray<DiagnosticInfo>.Builder diagnostics)
+    {
+        INamedTypeSymbol type = member.ContainingType;
+        // The class-level switch is local to the declaring type (AttributeUsage.Inherited = false).
+        if (!member.HasAttributeWithFullyQualifiedMetadataName(NotifyDataErrorInfoAttributeName)
+            && !type.HasAttributeWithFullyQualifiedMetadataName(NotifyDataErrorInfoAttributeName))
+            return false;
+
+        if (getterAccessibility != Accessibility.Public)
         {
-            foreach (AttributeData attr in current.GetAttributes())
+            diagnostics.Add(DiagnosticInfo.Create(ObservableDiagnostics.NonPublicValidation, member, member.Name));
+            return false;
+        }
+
+        if (diagnostics.Any(static d => d.Descriptor.DefaultSeverity == DiagnosticSeverity.Error))
+            return false;
+        for (INamedTypeSymbol? current = type; current is not null; current = current.BaseType)
+        {
+            if (PropertyChangingAnalysis.WillGenerateValidator(current))
             {
-                if (attr.AttributeClass?.ToDisplayString() == NotifyDataErrorInfoAttributeName)
+                if (!PropertyChangingAnalysis.BlocksGeneratedHelper(type, "ValidateProperty", compilation))
                     return true;
+                diagnostics.Add(DiagnosticInfo.Create(ObservableDiagnostics.IncompatibleHelper, member,
+                    type.Name, "ValidateProperty(object, string)"));
+                return false;
+            }
+            if (current.HasFullyQualifiedMetadataName("Prism.SourceGenerators.BindableValidator")
+                || BindableValidatorMetadataExtractor.TypeHasBindableValidatorAttribute(current, compilation))
+            {
+                if (PropertyChangingAnalysis.HasHelper(type, "ValidateProperty", compilation))
+                    return true;
+
+                diagnostics.Add(DiagnosticInfo.Create(ObservableDiagnostics.IncompatibleHelper, member,
+                    type.Name, "ValidateProperty(object, string)"));
+                return false;
             }
         }
 
-        return false;
-    }
-
-    /// <summary>
-    /// Validates that when <c>[NotifyDataErrorInfo]</c> is used, the containing type inherits from
-    /// <c>BindableValidator</c>. If not, reports <see cref="DiagnosticDescriptors.NotifyDataErrorInfoOnNonValidator"/>.
-    /// </summary>
-    private static ImmutableArray<DiagnosticInfo> ValidateNotifyDataErrorInfo(
-        bool notifyDataErrorInfo,
-        INamedTypeSymbol containingType,
-        ISymbol attributedSymbol,
-        Compilation compilation)
-    {
-        if (!notifyDataErrorInfo)
-            return ImmutableArray<DiagnosticInfo>.Empty;
-
-        if (TypeSupportsNotifyDataErrorInfoValidation(containingType, compilation))
-            return ImmutableArray<DiagnosticInfo>.Empty;
-
-        return ImmutableArray.Create(
-            DiagnosticInfo.Create(
-                DiagnosticDescriptors.NotifyDataErrorInfoOnNonValidator,
-                attributedSymbol,
-                containingType.Name));
-    }
-
-    /// <summary>
-    /// Whether <c>[NotifyDataErrorInfo]</c> can emit <c>ValidateProperty</c> for this type (inherits <c>BindableValidator</c> or uses <c>[BindableValidator]</c>).
-    /// </summary>
-    private static bool TypeSupportsNotifyDataErrorInfoValidation(INamedTypeSymbol type, Compilation compilation)
-    {
-        if (InheritsFromBindableValidator(type, compilation))
-            return true;
-
-        return BindableValidatorMetadataExtractor.TypeHasBindableValidatorAttribute(type, compilation);
-    }
-
-    /// <summary>
-    /// Checks whether a type inherits from <c>Prism.SourceGenerators.BindableValidator</c>.
-    /// </summary>
-    private static bool InheritsFromBindableValidator(INamedTypeSymbol type, Compilation compilation)
-    {
-        INamedTypeSymbol? validatorType = compilation.GetTypeByMetadataName(BindableValidatorMetadataName);
-        if (validatorType is null)
-            return false;
-
-        for (INamedTypeSymbol? current = type; current is not null; current = current.BaseType)
-        {
-            if (SymbolEqualityComparer.Default.Equals(current, validatorType))
-                return true;
-        }
-
+        diagnostics.Add(DiagnosticInfo.Create(DiagnosticDescriptors.NotifyDataErrorInfoOnNonValidator, member, type.Name));
         return false;
     }
 }
 
+internal static class ObservableDiagnostics
+{
+    private const string Category = "Prism.SourceGenerators";
+
+    internal static readonly DiagnosticDescriptor UnsupportedProperty = new(
+        "PSG5002", "Unsupported observable property declaration",
+        "Cannot implement [ObservableProperty]: {0}", Category, DiagnosticSeverity.Error, true);
+
+    internal static readonly DiagnosticDescriptor NonPublicValidation = new(
+        "PSG5003", "Validation requires a public getter",
+        "DataAnnotations cannot validate '{0}' without a public getter, so its setter will skip validation",
+        Category, DiagnosticSeverity.Warning, true);
+
+    internal static readonly DiagnosticDescriptor IncompatibleHelper = new(
+        "PSG5004", "Incompatible notification or validation member",
+        "Type '{0}' needs an accessible, compatible {1} to generate this member",
+        Category, DiagnosticSeverity.Error, true);
+
+    internal static readonly DiagnosticDescriptor InvalidName = new(
+        "PSG5005", "Invalid or conflicting observable property name",
+        "Field '{0}' must produce a valid, unique property name instead of '{1}'", Category, DiagnosticSeverity.Error, true);
+
+    internal static readonly DiagnosticDescriptor InvalidTarget = new(
+        "PSG5006", "Invalid dependent property",
+        "Cannot notify '{0}' because it is not a valid accessible property on '{1}'", Category, DiagnosticSeverity.Warning, true);
+
+    internal static readonly DiagnosticDescriptor InvalidAttribute = new(
+        "PSG5007", "Attribute cannot be forwarded",
+        "Cannot forward '{0}' to the generated member; check AttributeUsage, duplicates and constant arguments",
+        Category, DiagnosticSeverity.Warning, true);
+}

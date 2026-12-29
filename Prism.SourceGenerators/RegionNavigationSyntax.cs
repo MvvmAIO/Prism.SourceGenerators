@@ -15,31 +15,24 @@ internal static class RegionNavigationSyntax
         CSharpParseOptions options = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview);
         string regionLiteral = SymbolDisplay.FormatLiteral(info.RegionLiteral, quote: true);
         string targetLiteral = SymbolDisplay.FormatLiteral(info.TargetLiteral, quote: true);
-        string fieldName = NamingHelpers.GetBackingFieldName(info.CommandName);
-        string executeMethod = $"{info.MethodName}NavigateExecute";
+        string statement = Navigate(info.RegionManagerMember, info.ExtensionType, regionLiteral, targetLiteral);
+        return info.Hierarchy.GetCompilationUnit(CommandMembers(info.CommandName, statement, info.Hierarchy.SupportsCSharp8, options));
+    }
 
-        MemberDeclarationSyntax[] members =
-        [
-            ParseMemberDeclaration($"private global::Prism.Commands.DelegateCommand? {fieldName};", options: options)
+    // Keep the service call inside the command. Named helper methods would
+    // otherwise reserve more user-visible names and collide with other producers.
+    internal static ImmutableArray<MemberDeclarationSyntax> CommandMembers(
+        string name, string statement, bool supportsCSharp8, CSharpParseOptions options)
+    {
+        const string command = "global::Prism.Commands.DelegateCommand";
+        string field = NamingHelpers.GetBackingFieldName(name);
+        string create = $"new {command}(() => {{ {statement} }})";
+        string expression = supportsCSharp8 ? $"{field} ??= {create}" : $"{field} ?? ({field} = {create})";
+        return ImmutableArray.Create(
+            ParseMemberDeclaration($"private {command}{(supportsCSharp8 ? "?" : "")} {field};", options: options)
                 ?? throw new InvalidOperationException("Failed to parse command field."),
-            ParseMemberDeclaration(
-                    $$"""
-                    public global::Prism.Commands.DelegateCommand {{info.CommandName}} => {{fieldName}} ??= new global::Prism.Commands.DelegateCommand({{executeMethod}});
-                    """,
-                    options: options)
-                ?? throw new InvalidOperationException("Failed to parse command property."),
-            ParseMemberDeclaration(
-                    $$"""
-                    private void {{executeMethod}}()
-                    {
-                        {{info.RegionManagerMember}}.RequestNavigate({{regionLiteral}}, {{targetLiteral}});
-                    }
-                    """,
-                    options: options)
-                ?? throw new InvalidOperationException("Failed to parse navigate execute."),
-        ];
-
-        return info.Hierarchy.GetCompilationUnit(ImmutableArray.Create(members));
+            ParseMemberDeclaration($"public {command} {name} => {expression};", options: options)
+                ?? throw new InvalidOperationException("Failed to parse command property."));
     }
 
     public static CompilationUnitSyntax CreateNavigateOnChangedCompilationUnit(NavigateOnChangedGenerationInfo info)
@@ -47,17 +40,34 @@ internal static class RegionNavigationSyntax
         CSharpParseOptions options = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview);
         string regionLiteral = SymbolDisplay.FormatLiteral(info.RegionLiteral, quote: true);
 
+        string statement = Navigate(info.RegionManagerMember, info.ExtensionType, regionLiteral, "__navigationTarget");
+        string pattern = info.Hierarchy.SupportsCSharp8 ? "{ }" : "var";
+        string guard = info.Hierarchy.SupportsCSharp8 ? "" : " && __navigationTarget != null";
         MemberDeclarationSyntax member =
             ParseMemberDeclaration(
                     $$"""
                     partial void On{{info.PropertyName}}Changed({{info.FieldType}} value)
                     {
-                        {{info.RegionManagerMember}}.RequestNavigate({{regionLiteral}}, {{info.TargetMemberExpression}});
+                        if ({{info.TargetMemberExpression}} is {{pattern}} __navigationTarget{{guard}})
+                        {
+                            {{statement}}
+                        }
                     }
                     """,
                     options: options)
             ?? throw new InvalidOperationException("Failed to parse NavigateOnChanged hook.");
 
-        return info.Hierarchy.GetCompilationUnit(ImmutableArray.Create(member));
+        var members = ImmutableArray.Create(member);
+        if (info.RegionManagerAlias is { } alias)
+        {
+            members = members.Add(ParseMemberDeclaration(alias, options: options)
+                ?? throw new InvalidOperationException("Failed to parse region manager alias."));
+        }
+        return info.Hierarchy.GetCompilationUnit(members);
     }
+
+    private static string Navigate(string receiver, string? extensionType, string region, string target) =>
+        extensionType is null
+            ? $"{receiver}.RequestNavigate({region}, {target});"
+            : $"{extensionType}.RequestNavigate({receiver}, {region}, {target});";
 }

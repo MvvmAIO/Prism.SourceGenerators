@@ -37,10 +37,10 @@ public sealed class RegionNavigationGeneratorTests
                 public ShellVm(Prism.Navigation.Regions.IRegionManager regionManager) => _regionManager = regionManager;
 
                 [ObservableProperty]
-                [NavigateOnChanged(Region = "Content", TargetMember = nameof(Item.Key))]
-                private Item _item = new();
+                [NavigateOnChanged(Region = "Content", TargetMember = nameof(PageItem.Key))]
+                private PageItem _item = new();
 
-                private sealed class Item
+                public sealed class PageItem
                 {
                     public string Key { get; set; } = "Dashboard";
                 }
@@ -49,7 +49,8 @@ public sealed class RegionNavigationGeneratorTests
 
         GeneratedSource generated = Assert.Single(output.GeneratedSources.Where(s => s.HintName.EndsWith(".Item.NavigateOnChanged.g.cs")));
         Assert.Contains("partial void OnItemChanged", generated.Source);
-        Assert.Contains("RequestNavigate(\"Content\", value.Key)", generated.Source);
+        Assert.Contains("value?.Key", generated.Source);
+        Assert.Contains("RequestNavigate(\"Content\", __navigationTarget)", generated.Source);
     }
 
     [Fact]

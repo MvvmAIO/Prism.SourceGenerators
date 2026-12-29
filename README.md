@@ -14,7 +14,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution guidelines and [AGENTS.m
 ## CI Status
 
 - Open the workflow badge above to see the latest pipeline status.
-- The `Tests` badge displays the latest passed/failed/skipped counts.
+- The `Tests` badge shows the last successful master run.
 - The run also uploads a `test-results` artifact (`.trx`) for detailed test reports.
 
 ## Documentation (README, Wiki, and the Docs site)
@@ -47,13 +47,15 @@ Samples (Avalonia, WPF, MAUI, Uno): [Prism.SourceGenerators.Samples](https://git
 
 Generates observable properties for classes inheriting from `BindableBase`. Supports two usage modes depending on the C# language version.
 
-#### Field target (all C# versions)
+#### Field target (C# 7.3+)
 
 Annotate a private field with `[ObservableProperty]` to generate a property that calls `SetProperty` in the setter. By default the generated property is **`public`**. Pass **`PropertyAccess`** (positional or named `PropertyAccess = …`) to choose another accessibility (`internal`, `protected`, `private`, `protected internal`, `private protected`).
 
 ```csharp
-// C# 12 or earlier
+using Prism.Mvvm;
 using Prism.SourceGenerators;
+
+// C# 7.3+
 
 public partial class MainViewModel : BindableBase
 {
@@ -71,13 +73,17 @@ public partial class MainViewModel : BindableBase
 
 For **partial property** targets, the accessibility on the property declaration is used; `PropertyAccess` is ignored.
 
-#### Partial property target (C# 13+ with `field` keyword)
+#### Partial property target (C# 13+)
 
-Annotate a `partial` property with `[ObservableProperty]` to generate the implementing declaration using the `field` keyword (semi-auto property).
+> Stable C# 13 support for partial properties without initializers is **unreleased**. With NuGet 0.8.2 use fields or C# 14 for partial properties.
+
+Stable C# 13 uses generated storage. For an initializer use C# 14 or a preview compiler with `field` support, or initialize in a constructor.
 
 ```csharp
-// C# 13+ / .NET 9+ (requires LangVersion 13.0+ or preview)
+using Prism.Mvvm;
 using Prism.SourceGenerators;
+
+// C# 14
 
 public partial class MainViewModel : BindableBase
 {
@@ -95,6 +101,10 @@ The partial property approach eliminates the need for a separate backing field a
 For every `[ObservableProperty]`, the generator emits four `partial` method declarations that you can optionally implement to react to changes. `OnXxxChanging` hooks run **before** the backing field is updated; `OnXxxChanged` hooks run **after**:
 
 ```csharp
+using System.Diagnostics;
+using Prism.Mvvm;
+using Prism.SourceGenerators;
+
 public partial class MainViewModel : BindableBase
 {
     [ObservableProperty]
@@ -125,6 +135,9 @@ The generated setter uses `EqualityComparer<T>.Default.Equals` for an early-out.
 Apply to a field or partial property alongside `[ObservableProperty]` to automatically raise `PropertyChanged` for additional dependent properties when the annotated property changes.
 
 ```csharp
+using Prism.Mvvm;
+using Prism.SourceGenerators;
+
 public partial class MainViewModel : BindableBase
 {
     [ObservableProperty]
@@ -146,6 +159,9 @@ Supports multiple property names via `[NotifyPropertyChangedFor(nameof(A), nameo
 Apply to a field or partial property alongside `[ObservableProperty]` to automatically invoke `RaiseCanExecuteChanged()` on the named commands when the property value changes.
 
 ```csharp
+using Prism.Mvvm;
+using Prism.SourceGenerators;
+
 public partial class EditorViewModel : BindableBase
 {
     [ObservableProperty]
@@ -163,14 +179,17 @@ The generated setter calls `SaveCommand?.RaiseCanExecuteChanged()` after `RaiseP
 
 ### Forwarding attributes to the generated property
 
-For **field** targets, attributes on the **same line as the field** (no target, or `[property: …]`) are forwarded onto the generated property, except generator-owned attributes (`[ObservableProperty]`, `[NotifyPropertyChangedFor]`, `[NotifyCanExecuteChangedFor]`, `[NotifyDataErrorInfo]`). Lists explicitly targeting **`[field: …]`** stay on your backing field only.
+For **field** targets, attributes on the **field declaration** (no target, or `[property: …]`) are forwarded onto the generated property, except generator-owned attributes (`[ObservableProperty]`, `[NotifyPropertyChangedFor]`, `[NotifyCanExecuteChangedFor]`, `[NotifyDataErrorInfo]`). Lists explicitly targeting **`[field: …]`** stay on your backing field only.
 
 ```csharp
+using Prism.Mvvm;
+using Prism.SourceGenerators;
+
 public partial class Vm : BindableBase
 {
     [ObservableProperty]
     [System.ComponentModel.DataAnnotations.Required] // forwarded (DataAnnotations / validation)
-    [property: System.Text.Json.Serialization.JsonIgnore] // forwarded
+    [System.Text.Json.Serialization.JsonIgnore] // forwarded
     private string _password = "";
 }
 ```
@@ -183,9 +202,7 @@ becomes
 public string Password { get { ... } set { ... } }
 ```
 
-For **partial property** targets, attributes inheriting from **`ValidationAttribute`** (e.g. `[Required]`, `[EmailAddress]`, `[Range]`) stay on **your** partial declaration only; the generator does **not** copy them onto the implementing partial, so **`Validator`** / **`BindableValidator`** still see them once and you avoid **CS0579** duplicate attributes. Other attributes (e.g. `[JsonIgnore]`) are still forwarded onto the generated implementation.
-
-> Argument expressions inside the forwarded attribute are emitted verbatim. Use literal/`nameof`/`typeof` arguments or fully-qualified type references in argument positions if your `using` directives aren't visible to the generated file.
+Attributes on a partial property, including `[Required]` and `[JsonIgnore]`, stay on the defining declaration. Each is emitted once. Field attributes are forwarded only if valid on properties. Use `[field: …]` for storage metadata.
 
 ### `[DelegateCommand]`
 
@@ -198,6 +215,8 @@ Generates `DelegateCommand` or `AsyncDelegateCommand` properties from methods.
 - **C# 13 and earlier**: Command properties use a traditional backing field
 
 ```csharp
+using System.Threading.Tasks;
+using Prism.Mvvm;
 using Prism.SourceGenerators;
 
 public partial class MainViewModel : BindableBase
@@ -208,7 +227,7 @@ public partial class MainViewModel : BindableBase
 
     // Generates: AsyncDelegateCommand LoadDataCommand
     [DelegateCommand]
-    private async Task LoadDataAsync() { /* ... */ }
+    private Task LoadDataAsync() => Task.CompletedTask;
 
     // With CanExecute support
     [DelegateCommand(CanExecute = nameof(CanSubmit))]
@@ -237,17 +256,20 @@ Dedicated attribute for async methods with advanced Prism-style features.
 On Prism 9+, uses the framework types; on Prism 8.1.97, install **`MvvmAIO.Prism.Bcl.Commands`** for the same fluent surface: `EnableParallelExecution`, `CancelAfter`, `Catch`, `CancellationTokenSourceFactory`, and `ObservesCanExecute`.
 
 ```csharp
+using System;
+using System.Threading.Tasks;
+using Prism.Mvvm;
 using Prism.SourceGenerators;
 
 public partial class MainViewModel : BindableBase
 {
     // Parallel execution enabled
     [AsyncDelegateCommand(EnableParallelExecution = true)]
-    private async Task FetchDataAsync() { /* ... */ }
+    private Task FetchDataAsync() => Task.CompletedTask;
 
     // With error handling and CanExecute
     [AsyncDelegateCommand(CanExecute = nameof(CanSave), Catch = nameof(HandleError))]
-    private async Task SaveAsync() { /* ... */ }
+    private Task SaveAsync() => Task.CompletedTask;
 
     private bool CanSave() => true;
     private void HandleError(Exception ex) { /* ... */ }
@@ -260,6 +282,8 @@ Automatically re-evaluates `CanExecute` when the specified properties change.
 Works with both `[DelegateCommand]` and `[AsyncDelegateCommand]`.
 
 ```csharp
+using System.Threading.Tasks;
+using Prism.Mvvm;
 using Prism.SourceGenerators;
 
 public partial class MainViewModel : BindableBase
@@ -274,7 +298,12 @@ public partial class MainViewModel : BindableBase
     // Multiple properties
     [AsyncDelegateCommand(CanExecute = nameof(CanSave))]
     [ObservesProperty(nameof(Counter), nameof(IsActive))]
-    private async Task SaveAsync() { /* ... */ }
+    private Task SaveAsync() => Task.CompletedTask;
+
+    [ObservableProperty] private int _counter;
+    [ObservableProperty] private bool _isActive;
+    private bool CanSubmit() => IsValid;
+    private bool CanSave() => IsActive && Counter > 0;
 }
 ```
 
@@ -304,7 +333,7 @@ If the class already inherits from `BindableBase` or a base class that implement
 
 Enables property validation support via `INotifyDataErrorInfo`. Apply `[NotifyDataErrorInfo]` to individual fields/properties (alongside `[ObservableProperty]`) or to the class itself to enable validation for all generated properties.
 
-The containing type must inherit from `BindableValidator`, which provides `INotifyDataErrorInfo` implementation, `ValidateProperty()`, `ValidateAllProperties()`, and `ClearErrors()` methods.
+Inherit `BindableValidator` or apply `[BindableValidator]`. With an existing base the generator keeps it and implements `INotifyDataErrorInfo` inline. Class-level `[NotifyDataErrorInfo]` applies only to properties declared here.
 
 ```csharp
 using System.ComponentModel.DataAnnotations;
@@ -326,11 +355,14 @@ public partial class RegistrationViewModel : BindableValidator
 }
 ```
 
-The generated setter automatically calls `ValidateProperty(value, nameof(Property))` after setting the value. Validation errors are tracked per-property and the `ErrorsChanged` event is raised when the error state changes.
+After a successful `SetProperty` and dependent notifications, the setter validates the stored value before explicitly refreshing commands.
 
 Class-level usage applies validation to all `[ObservableProperty]` members:
 
 ```csharp
+using System.ComponentModel.DataAnnotations;
+using Prism.SourceGenerators;
+
 [NotifyDataErrorInfo]
 public partial class FormViewModel : BindableValidator
 {
@@ -354,8 +386,15 @@ public partial class FormViewModel : BindableValidator
 | PSG0004 | Class with `[BindableBase]` must be `partial` |
 | PSG0005 | Class with `[BindableValidator]` must be `partial` |
 | PSG0006 | `[BindableValidator]` is only supported on classes |
+| PSG0007 | Class with `[NavigationAware]` must be `partial` |
+| PSG0008 | Class with `[DialogAware]` must be `partial` |
+| PSG0009 | Containing type must be partial |
 | PSG1001 | Method signature is invalid for `[DelegateCommand]` |
 | PSG1002 | Method signature is invalid for `[AsyncDelegateCommand]` |
+| PSG1003 | Invalid or conflicting command name |
+| PSG1004 | Invalid timeout or cancellation settings |
+| PSG1005 | Synchronous command parameter is a non-nullable value type |
+| PSG1006 | An unconstrained synchronous command argument can be a non-nullable value type |
 | PSG2001 | Catch handler member was not found |
 | PSG2002 | Catch handler signature is not compatible |
 | PSG2003 | CanExecute member was not found |
@@ -365,21 +404,39 @@ public partial class FormViewModel : BindableValidator
 | PSG3002 | `AsyncDelegateCommand` not found; install **`MvvmAIO.Prism.Bcl.Commands`** on Prism.Core 8.1.97, or upgrade to Prism 9+ |
 | PSG4001 | Service type is not assignable from the implementation type |
 | PSG4002 | ViewModelType could not be resolved |
-| PSG5001 | `[NotifyDataErrorInfo]` requires the containing type to inherit from `BindableValidator` |
-| PSG0007 | Class with `[NavigationAware]` must be `partial` |
-| PSG0008 | Class with `[DialogAware]` must be `partial` |
+| PSG4003 | Named scoped registration unavailable |
+| PSG4004 | Duplicate navigation/dialog view key or duplicate window key |
+| PSG4005 | Open or inaccessible registration type |
+| PSG4006 | Dialog view model or window violates Prism constraints |
+| PSG4007 | Required Prism registration API missing |
+| PSG4008 | Missing required ViewModelType |
+| PSG5001 | `[NotifyDataErrorInfo]` → `BindableValidator` / `[BindableValidator]` |
+| PSG5002 | Unsupported property shape or language version |
+| PSG5003 | Validation requires a public getter |
+| PSG5004 | Incompatible notification or validation member |
+| PSG5005 | Invalid or conflicting property name |
+| PSG5006 | Invalid dependent property |
+| PSG5007 | Attribute cannot be forwarded |
+| PSG6001 | `[ObservableProperty]` → `partial` (C# 13+) |
 | PSG7001 | No accessible `IRegionManager` for `[NavigateCommand]` / `[NavigateOnChanged]` |
 | PSG7002–PSG7005 | `[NavigateCommand]` / `[NavigateOnChanged]` attribute validation |
 | PSG7006–PSG7008 | `[FromNavigationParameter]` — invalid target, missing `[ObservableProperty]`, empty key |
+| PSG7009 | Required Prism navigation API missing |
+| PSG7010 | Invalid navigation target path |
+| PSG7011 | Binding is inaccessible, hidden or unwritable |
 | PSG7101–PSG7102 | `[ShowDialogCommand]` — missing `IDialogService` or dialog `Name` |
 | PSG7103–PSG7105 | `[FromDialogParameter]` — invalid target, missing `[ObservableProperty]`, empty key |
+| PSG7106 | Required Prism dialog API missing |
+| PSG7107 | Prism 8 dialog needs a compatible Title |
 
-> **Quick fix:** PSG0001–PSG0005 all have an IDE code fix that inserts the missing `partial` modifier (Ctrl+. / Alt+Enter on the squiggle, or "Fix all in document/project/solution" to apply across the whole codebase).
+> **Quick fix:** PSG0001–PSG0005 and PSG0007–PSG0009 have an IDE code fix that inserts the missing `partial` modifier (Ctrl+. / Alt+Enter on the squiggle, or "Fix all in document/project/solution" to apply across the whole codebase).
 
 ## Installation
 
+The install example pins the published 0.8.2 release. Changes under [Unreleased](https://github.com/MvvmAIO/Prism.SourceGenerators/blob/master/CHANGELOG.md#unreleased) require a local build. When repacking a library with that build, keep the package as a dependency so Core reaches the application.
+
 ```xml
-<PackageReference Include="MvvmAIO.Prism.SourceGenerators" Version="0.8.1" />
+<PackageReference Include="MvvmAIO.Prism.SourceGenerators" Version="0.8.2" />
 ```
 
 Or:
@@ -409,12 +466,12 @@ Common commands:
 dotnet run --project build/_build.csproj -- --target Ci --configuration Release
 
 # Pack NuGet package (optionally override version)
-dotnet run --project build/_build.csproj -- --target Pack --configuration Release --version 0.2.0
+dotnet run --project build/_build.csproj -- --target Pack --configuration Release
 ```
 
 For NuGet releases, see [Trusted Publishing](docs/PUBLISHING.md).
 
 ## Requirements
 
-- .NET 10 SDK
+- .NET 8 SDK + .NET 10 SDK
 - Visual Studio 2022 17.13+ / Rider / VS Code with C# Dev Kit (for `.slnx` support)

@@ -27,6 +27,82 @@ public sealed class DelegateCommandGenerator : IIncrementalGenerator
     private const string ObservesPropertyAttributeName = "Prism.SourceGenerators.ObservesPropertyAttribute";
     private const string ObservablePropertyAttributeName = "Prism.SourceGenerators.ObservablePropertyAttribute";
 
+    private const string Category = "Prism.SourceGenerators";
+    private const string HelpLink = "https://github.com/MvvmAIO/Prism.SourceGenerators/blob/master/README.md#diagnostics";
+
+    internal static readonly DiagnosticDescriptor InvalidCommandName = new(
+        "PSG1003", "Invalid or conflicting command name",
+        "Command name '{0}' must be a valid, unique identifier with no conflicting generated or declared members",
+        Category, DiagnosticSeverity.Error, isEnabledByDefault: true, helpLinkUri: HelpLink);
+
+    private static readonly DiagnosticDescriptor InvalidCancellation = new(
+        "PSG1004", "Invalid command cancellation configuration",
+        "Command '{0}' requires either a valid timeout (0 to {1} microseconds or -1000 for infinite) or an accessible Func<CancellationToken> factory, never both",
+        Category, DiagnosticSeverity.Error, isEnabledByDefault: true, helpLinkUri: HelpLink);
+
+    private static readonly DiagnosticDescriptor NonNullableCommandArgument = new(
+        "PSG1005", "DelegateCommand requires a nullable argument",
+        "Command '{0}' cannot use non-nullable value type '{1}' with DelegateCommand<T>. Use a nullable parameter instead.",
+        Category, DiagnosticSeverity.Error, isEnabledByDefault: true, helpLinkUri: HelpLink);
+
+    private static readonly DiagnosticDescriptor UnknownCommandArgument = new(
+        "PSG1006", "Command parameter might be a non-nullable value type",
+        "Command '{0}' uses type parameter '{1}'. Use a class constraint or a nullable value type to allow null command parameters.",
+        Category, DiagnosticSeverity.Warning, isEnabledByDefault: true, helpLinkUri: HelpLink);
+
+    internal static string GetCommandName(IMethodSymbol method, AttributeData attribute)
+    {
+        foreach (var arg in attribute.NamedArguments)
+        {
+            if (arg.Key == "CommandName" && arg.Value.Kind == TypedConstantKind.Primitive && arg.Value.Value is string name)
+                return name;
+        }
+
+        return NamingHelpers.GetCommandName(method.Name);
+    }
+
+    // Check all command producers on the partial type, including legacy backing fields.
+    internal static bool HasCommandNameConflict(INamedTypeSymbol type, string name, bool useFieldKeyword = false,
+        System.Threading.CancellationToken token = default)
+    {
+        if (!SyntaxFacts.IsValidIdentifier(name) || SyntaxFacts.GetKeywordKind(name) != SyntaxKind.None ||
+            name == type.Name || !type.GetMembers(name).IsEmpty)
+            return true;
+
+        string? backingField = useFieldKeyword ? null : NamingHelpers.GetBackingFieldName(name);
+        if (backingField is not null && !type.GetMembers(backingField).IsEmpty)
+            return true;
+
+        int matches = 0;
+        foreach (ISymbol member in type.GetMembers())
+        {
+            token.ThrowIfCancellationRequested();
+            if (member is IFieldSymbol field && HasAttribute(field, ObservablePropertyAttributeName)
+                && NamingHelpers.GetPropertyNameFromField(field.Name) == name)
+                return true;
+
+            if (member is not IMethodSymbol method)
+                continue;
+
+            foreach (AttributeData attribute in method.GetAttributes())
+            {
+                if (attribute.AttributeClass?.ToDisplayString() is DelegateCommandAttributeName
+                    or AsyncDelegateCommandAttributeName
+                    or "Prism.SourceGenerators.NavigateCommandAttribute"
+                    or "Prism.SourceGenerators.ShowDialogCommandAttribute")
+                {
+                    string candidate = GetCommandName(method, attribute);
+                    bool sharesStorage = backingField is not null && candidate.Length > 0 &&
+                        NamingHelpers.GetBackingFieldName(candidate) == backingField;
+                    if (candidate == backingField || ((candidate == name || sharesStorage) && ++matches > 1))
+                        return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
     /// <inheritdoc/>
     public void Initialize(IncrementalGeneratorInitializationContext context)
     {
@@ -39,7 +115,8 @@ public sealed class DelegateCommandGenerator : IIncrementalGenerator
                     {
                         Parent: ClassDeclarationSyntax or RecordDeclarationSyntax
                     },
-                    static (context, token) => ExtractDelegateCommandInfo(context, token));
+                    static (context, token) => ExtractCommandInfos(context, asyncAttribute: false, token))
+                .SelectMany(static (results, _) => results);
 
         RegisterDiagnosticsAndCommands(context, delegateCommandInfos);
 
@@ -52,7 +129,7 @@ public sealed class DelegateCommandGenerator : IIncrementalGenerator
                     {
                         Parent: ClassDeclarationSyntax or RecordDeclarationSyntax
                     },
-                    static (context, token) => ExtractAsyncDelegateCommandInfos(context, token))
+                    static (context, token) => ExtractCommandInfos(context, asyncAttribute: true, token))
                 .SelectMany(static (results, _) => results);
 
         RegisterDiagnosticsAndCommands(context, asyncCommandInfos);
@@ -106,7 +183,8 @@ public sealed class DelegateCommandGenerator : IIncrementalGenerator
         // Generate command properties
         context.RegisterSourceOutput(
             commandInfos
-                .Where(static item => item.Value is not null && !item.HasBlockingDiagnostics)
+                .Where(static item => item.Value is not null && !item.HasBlockingDiagnostics
+                    && (!item.Value.IsAsync || item.Value.HasAsyncDelegateCommand))
                 .Select(static (item, _) => item.Value!),
             static (context, info) =>
             {
@@ -117,282 +195,265 @@ public sealed class DelegateCommandGenerator : IIncrementalGenerator
             });
     }
 
-    private static Result<CommandGenerationInfo> ExtractDelegateCommandInfo(
-        GeneratorAttributeSyntaxContext context, System.Threading.CancellationToken token)
+    private static ImmutableArray<Result<CommandGenerationInfo>> ExtractCommandInfos(
+        GeneratorAttributeSyntaxContext context, bool asyncAttribute, System.Threading.CancellationToken token)
     {
-        IMethodSymbol methodSymbol = (IMethodSymbol)context.TargetSymbol;
-        INamedTypeSymbol containingType = methodSymbol.ContainingType;
+        var method = (IMethodSymbol)context.TargetSymbol;
+        INamedTypeSymbol type = method.ContainingType;
+        if (!IsPartialType(type, token))
+            return ImmutableArray.Create(CreateNonPartialDiagnostic(type));
+
         Compilation compilation = context.SemanticModel.Compilation;
-
-        if (!IsPartialType(containingType, token))
+        bool isAsync = asyncAttribute || IsAsyncAwaitableReturnType(method.ReturnType, compilation);
+        ITypeSymbol? argument = GetCommandArgumentTypeSymbol(method, isAsync);
+        if (!IsValidSignature(method, isAsync, compilation) || !CanExpose(argument, type, compilation))
         {
-            return CreateNonPartialDiagnostic(containingType);
+            DiagnosticDescriptor descriptor = asyncAttribute
+                ? DiagnosticDescriptors.InvalidAsyncDelegateCommandMethodSignature
+                : DiagnosticDescriptors.InvalidDelegateCommandMethodSignature;
+            return ImmutableArray.Create(new Result<CommandGenerationInfo>(
+                default!, ImmutableArray.Create(DiagnosticInfo.Create(descriptor, method, method.Name))));
         }
 
-        bool isAsync = IsAsyncMethod(methodSymbol, compilation);
-        ImmutableArray<DiagnosticInfo>.Builder diagnostics = ImmutableArray.CreateBuilder<DiagnosticInfo>();
-        if (!IsValidDelegateCommandMethodSignature(methodSymbol, isAsync, compilation))
+        if (NonNullableValueType(isAsync, argument))
         {
-            diagnostics.Add(DiagnosticInfo.Create(
-                DiagnosticDescriptors.InvalidDelegateCommandMethodSignature,
-                methodSymbol,
-                methodSymbol.Name));
+            return ImmutableArray.Create(new Result<CommandGenerationInfo>(
+                default!, ImmutableArray.Create(DiagnosticInfo.Create(
+                    NonNullableCommandArgument, method.Parameters[0], method.Name, argument!.ToDisplayString()))));
         }
 
-        string? parameterType = ExtractParameterType(methodSymbol, isAsync);
-        string methodName = methodSymbol.Name;
-        string? commandName = null;
-        string? canExecute = null;
+        string? parameterType = argument?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+        bool useFieldKeyword = compilation.SupportsFieldKeyword();
+        bool hasAsyncDelegateCommand = !isAsync || HasConsumerVisibleAsyncDelegateCommandTypes(compilation);
+        bool asTask = isAsync && IsValueTaskReturnFamily(method.ReturnType, compilation);
+        bool awaitResult = isAsync && IsTaskOfTReturnFamily(method.ReturnType, compilation);
+        bool takesToken = isAsync && method.Parameters.Length > 0 && IsCancellationToken(method.Parameters.Last().Type);
+        bool overloaded = isAsync && HasOverloads(method);
+        HierarchyInfo hierarchy = HierarchyInfo.From(type);
+        var results = ImmutableArray.CreateBuilder<Result<CommandGenerationInfo>>();
+        var diagnostics = ImmutableArray.CreateBuilder<DiagnosticInfo>();
+        if (!isAsync && argument is ITypeParameterSymbol { IsReferenceType: false })
+            diagnostics.Add(DiagnosticInfo.Create(UnknownCommandArgument,
+                method.Parameters[0], method.Name, argument.Name));
+        ImmutableArray<string> observations = CollectObservesProperties(method, compilation, diagnostics, token);
 
-        foreach (AttributeData attr in methodSymbol.GetAttributes())
+        foreach (AttributeData attribute in context.Attributes)
         {
-            if (attr.AttributeClass?.ToDisplayString() == DelegateCommandAttributeName)
+            token.ThrowIfCancellationRequested();
+            string name = GetCommandName(method, attribute);
+            SyntaxNode location = attribute.ApplicationSyntaxReference?.GetSyntax(token) ?? context.TargetNode;
+            if (HasCommandNameConflict(type, name, useFieldKeyword, token))
+                diagnostics.Add(DiagnosticInfo.Create(InvalidCommandName, location, name));
+
+            string? canExecute = GetStringOption(attribute, "CanExecute");
+            if (canExecute is not null && !CanBindGuard(method, compilation, canExecute, argument, token))
             {
-                foreach (var namedArg in attr.NamedArguments)
-                {
-                    if (namedArg.Key == "CommandName" && namedArg.Value.Value is string cn)
-                        commandName = cn;
-                    else if (namedArg.Key == "CanExecute" && namedArg.Value.Value is string ce)
-                        canExecute = ce;
-                }
-            }
-        }
-
-        commandName ??= NamingHelpers.GetCommandName(methodName);
-
-        ImmutableArray<string> observesProperties = CollectObservesProperties(methodSymbol);
-
-        bool hasAsyncDelegateCommand = HasConsumerVisibleAsyncDelegateCommandTypes(compilation);
-
-        HierarchyInfo hierarchy = HierarchyInfo.From(containingType);
-
-        bool useFieldKeyword = SupportsFieldKeyword(context);
-        bool wrapAsyncExecuteWithAsTask = isAsync && IsValueTaskReturnFamily(methodSymbol.ReturnType, compilation);
-        bool wrapAsyncExecuteWithAwaitLambda = isAsync && IsTaskOfTReturnFamily(methodSymbol.ReturnType, compilation);
-
-        if (canExecute is not null && !HasMember(containingType, canExecute))
-        {
-            diagnostics.Add(DiagnosticInfo.Create(
-                DiagnosticDescriptors.CanExecuteMemberNotFound,
-                methodSymbol,
-                canExecute,
-                containingType.Name));
-        }
-        else if (canExecute is not null
-            && !IsValidCanExecuteMember(containingType, canExecute, methodSymbol, isAsync, compilation))
-        {
-            diagnostics.Add(DiagnosticInfo.Create(
-                DiagnosticDescriptors.CanExecuteMemberIncompatibleSignature,
-                methodSymbol,
-                canExecute,
-                containingType.Name));
-        }
-
-        foreach (string observedProperty in observesProperties)
-        {
-            if (!HasPropertyInTypeHierarchy(containingType, observedProperty)
-                && !IsObservableGeneratedProperty(containingType, observedProperty))
-            {
-                diagnostics.Add(DiagnosticInfo.Create(
-                    DiagnosticDescriptors.ObservesPropertyNotFound,
-                    methodSymbol,
-                    observedProperty,
-                    containingType.Name));
-            }
-        }
-
-        return new Result<CommandGenerationInfo>(
-            new CommandGenerationInfo(
-                hierarchy,
-                methodName,
-                commandName,
-                parameterType,
-                isAsync,
-                canExecute,
-                hasAsyncDelegateCommand,
-                CancelAfterMicroseconds: null,
-                Catch: null,
-                CatchType: null,
-                CancellationTokenSourceFactory: null,
-                EnableParallelExecution: false,
-                ObservesProperties: observesProperties,
-                UseFieldKeyword: useFieldKeyword,
-                WrapAsyncExecuteWithAsTask: wrapAsyncExecuteWithAsTask,
-                WrapAsyncExecuteWithAwaitLambda: wrapAsyncExecuteWithAwaitLambda),
-            diagnostics.ToImmutable());
-    }
-
-    private static ImmutableArray<Result<CommandGenerationInfo>> ExtractAsyncDelegateCommandInfos(
-        GeneratorAttributeSyntaxContext context, System.Threading.CancellationToken token)
-    {
-        IMethodSymbol methodSymbol = (IMethodSymbol)context.TargetSymbol;
-        INamedTypeSymbol containingType = methodSymbol.ContainingType;
-
-        if (!IsPartialType(containingType, token))
-        {
-            return ImmutableArray.Create(CreateNonPartialDiagnostic(containingType));
-        }
-
-        string? parameterType = ExtractParameterType(methodSymbol, isAsync: true);
-        string methodName = methodSymbol.Name;
-        ImmutableArray<string> observesProperties = CollectObservesProperties(methodSymbol);
-        Compilation compilation = context.SemanticModel.Compilation;
-        bool hasAsyncDelegateCommand = HasConsumerVisibleAsyncDelegateCommandTypes(compilation);
-        HierarchyInfo hierarchy = HierarchyInfo.From(containingType);
-        bool useFieldKeyword = SupportsFieldKeyword(context);
-        bool wrapAsyncExecuteWithAsTask = IsValueTaskReturnFamily(methodSymbol.ReturnType, compilation);
-        bool wrapAsyncExecuteWithAwaitLambda = IsTaskOfTReturnFamily(methodSymbol.ReturnType, compilation);
-
-        ImmutableArray<Result<CommandGenerationInfo>>.Builder builder =
-            ImmutableArray.CreateBuilder<Result<CommandGenerationInfo>>();
-
-        foreach (AttributeData attr in methodSymbol.GetAttributes())
-        {
-            if (attr.AttributeClass?.ToDisplayString() != AsyncDelegateCommandAttributeName)
+                DiagnosticDescriptor descriptor = ResolveMemberNameCandidates(type, canExecute).IsEmpty
+                    ? DiagnosticDescriptors.CanExecuteMemberNotFound
+                    : DiagnosticDescriptors.CanExecuteMemberIncompatibleSignature;
+                diagnostics.Add(DiagnosticInfo.Create(descriptor, location, canExecute, type.Name));
+                // An invalid guard must never turn into an unconditional command.
+                results.Add(new Result<CommandGenerationInfo>(default!, diagnostics.ToImmutable()));
+                diagnostics.Clear();
                 continue;
+            }
 
-            string? commandName = null;
-            string? canExecute = null;
-            double? cancelAfterMicroseconds = null;
-            string? catchHandler = null;
+            string? catchHandler = GetStringOption(attribute, "Catch");
             string? catchType = null;
-            string? cancellationTokenSourceFactory = null;
-            bool enableParallelExecution = false;
-            ImmutableArray<DiagnosticInfo>.Builder diagnostics = ImmutableArray.CreateBuilder<DiagnosticInfo>();
-
-            if (!IsValidAsyncDelegateCommandMethodSignature(methodSymbol, compilation))
+            if (catchHandler is not null && !TryResolveCatch(context, catchHandler, token, out catchType))
             {
-                diagnostics.Add(DiagnosticInfo.Create(
-                    DiagnosticDescriptors.InvalidAsyncDelegateCommandMethodSignature,
-                    methodSymbol,
-                    methodSymbol.Name));
+                DiagnosticDescriptor descriptor = ResolveMemberNameCandidates(type, catchHandler).IsEmpty
+                    ? DiagnosticDescriptors.CatchHandlerNotFound
+                    : DiagnosticDescriptors.CatchHandlerInvalidSignature;
+                diagnostics.Add(DiagnosticInfo.Create(descriptor, location, catchHandler, type.Name));
+                catchHandler = null;
             }
 
-            foreach (var namedArg in attr.NamedArguments)
-            {
-                switch (namedArg.Key)
-                {
-                    case "CommandName" when namedArg.Value.Value is string cn:
-                        commandName = cn;
-                        break;
-                    case "CanExecute" when namedArg.Value.Value is string ce:
-                        canExecute = ce;
-                        if (!HasMember(containingType, ce))
-                        {
-                            diagnostics.Add(DiagnosticInfo.Create(
-                                DiagnosticDescriptors.CanExecuteMemberNotFound,
-                                methodSymbol,
-                                ce,
-                                containingType.Name));
-                        }
-                        else if (!IsValidCanExecuteMember(containingType, ce, methodSymbol, isAsync: true, compilation))
-                        {
-                            diagnostics.Add(DiagnosticInfo.Create(
-                                DiagnosticDescriptors.CanExecuteMemberIncompatibleSignature,
-                                methodSymbol,
-                                ce,
-                                containingType.Name));
-                        }
-                        break;
-                    case "CancelAfterMicroseconds" when namedArg.Value.Value is double ms:
-                        cancelAfterMicroseconds = ms;
-                        break;
-                    case "Catch" when namedArg.Value.Value is string ch:
-                        catchHandler = ch;
-                        catchType = ResolveCatchType(containingType, ch, compilation);
-                        if (!HasMember(containingType, ch))
-                        {
-                            diagnostics.Add(DiagnosticInfo.Create(
-                                DiagnosticDescriptors.CatchHandlerNotFound,
-                                methodSymbol,
-                                ch,
-                                containingType.Name));
-                        }
-                        else if (!IsValidCatchHandler(containingType, ch, compilation))
-                        {
-                            diagnostics.Add(DiagnosticInfo.Create(
-                                DiagnosticDescriptors.CatchHandlerInvalidSignature,
-                                methodSymbol,
-                                ch,
-                                containingType.Name));
-                        }
-                        break;
-                    case "CancellationTokenSourceFactory" when namedArg.Value.Value is string ctsf:
-                        cancellationTokenSourceFactory = ctsf;
-                        break;
-                    case "EnableParallelExecution" when namedArg.Value.Value is bool epe:
-                        enableParallelExecution = epe;
-                        break;
-                }
-            }
+            string? factory = GetStringOption(attribute, "CancellationTokenSourceFactory");
+            if (!TryResolveCancellation(method, compilation, attribute, factory, token, out var ticks))
+                diagnostics.Add(DiagnosticInfo.Create(InvalidCancellation, location, name, TimeoutLimit(compilation)));
 
-            commandName ??= NamingHelpers.GetCommandName(methodName);
-
-            foreach (string observedProperty in observesProperties)
-            {
-                if (!HasPropertyInTypeHierarchy(containingType, observedProperty)
-                    && !IsObservableGeneratedProperty(containingType, observedProperty))
-                {
-                    diagnostics.Add(DiagnosticInfo.Create(
-                        DiagnosticDescriptors.ObservesPropertyNotFound,
-                        methodSymbol,
-                        observedProperty,
-                        containingType.Name));
-                }
-            }
-
-            builder.Add(new Result<CommandGenerationInfo>(
+            results.Add(new Result<CommandGenerationInfo>(
                 new CommandGenerationInfo(
                     hierarchy,
-                    methodName,
-                    commandName,
+                    EscapeName(method.Name),
+                    name,
                     parameterType,
-                    IsAsync: true,
-                    canExecute,
+                    isAsync,
+                    canExecute is null ? null : EscapeName(canExecute),
                     hasAsyncDelegateCommand,
-                    cancelAfterMicroseconds,
-                    catchHandler,
+                    ticks,
+                    catchHandler is null ? null : EscapeName(catchHandler),
                     catchType,
-                    cancellationTokenSourceFactory,
-                    enableParallelExecution,
-                    observesProperties,
+                    factory is null ? null : EscapeName(factory),
+                    attribute.HasNamedArgument("EnableParallelExecution", true),
+                    observations,
                     useFieldKeyword,
-                    WrapAsyncExecuteWithAsTask: wrapAsyncExecuteWithAsTask,
-                    WrapAsyncExecuteWithAwaitLambda: wrapAsyncExecuteWithAwaitLambda),
+                    asTask,
+                    awaitResult,
+                    overloaded,
+                    takesToken),
                 diagnostics.ToImmutable()));
+            diagnostics.Clear();
         }
 
-        return builder.ToImmutable();
+        return results.ToImmutable();
     }
 
-    private static ImmutableArray<string> CollectObservesProperties(IMethodSymbol methodSymbol)
+    // Used by NotifyCanExecuteChangedFor before the generated declaration exists.
+    // Keep this path free of observation and notification traversal to avoid cycles.
+    internal static bool CanGenerateCommand(IMethodSymbol method, AttributeData attribute,
+        Compilation compilation, System.Threading.CancellationToken token)
     {
-        ImmutableArray<string>.Builder? builder = null;
+        bool isAsync = attribute.AttributeClass?.ToDisplayString() == AsyncDelegateCommandAttributeName ||
+            IsAsyncAwaitableReturnType(method.ReturnType, compilation);
+        ITypeSymbol? argument = GetCommandArgumentTypeSymbol(method, isAsync);
+        var type = method.ContainingType;
+        return IsPartialType(type, token) && IsValidSignature(method, isAsync, compilation)
+            && !NonNullableValueType(isAsync, argument) && CanExpose(argument, type, compilation)
+            && (!isAsync || HasConsumerVisibleAsyncDelegateCommandTypes(compilation))
+            && !HasCommandNameConflict(type, GetCommandName(method, attribute), compilation.SupportsFieldKeyword(), token)
+            && (GetStringOption(attribute, "CanExecute") is not { } guard ||
+                CanBindGuard(method, compilation, guard, argument, token))
+            && TryResolveCancellation(method, compilation, attribute,
+                GetStringOption(attribute, "CancellationTokenSourceFactory"), token, out _);
+    }
 
-        foreach (AttributeData attr in methodSymbol.GetAttributes())
+    private static bool NonNullableValueType(bool isAsync, ITypeSymbol? argument) =>
+        !isAsync && argument is { IsValueType: true } &&
+        argument.OriginalDefinition.SpecialType != SpecialType.System_Nullable_T;
+
+    // The generated property is public. Its parameter type (including type
+    // arguments and array elements) must be visible to callers of the host.
+    private static bool CanExpose(ITypeSymbol? argument, INamedTypeSymbol host, Compilation compilation)
+    {
+        if (argument is IArrayTypeSymbol array)
+            return CanExpose(array.ElementType, host, compilation);
+        if (argument is not INamedTypeSymbol named)
+            return true;
+
+        for (INamedTypeSymbol? current = named; current is not null; current = current.ContainingType)
+        {
+            if (current.TypeArguments.Any(t => !CanExpose(t, host, compilation)))
+                return false;
+            if (current.DeclaredAccessibility == Accessibility.Public)
+                continue;
+            bool accessible = false;
+            for (INamedTypeSymbol? owner = host; owner is not null; owner = owner.ContainingType)
+            {
+                if (owner.DeclaredAccessibility is Accessibility.Private or Accessibility.Internal or Accessibility.ProtectedAndInternal
+                    && compilation.IsSymbolAccessibleWithin(current, compilation.Assembly))
+                {
+                    accessible = true;
+                    break;
+                }
+                if (owner.ContainingType is { } enclosing &&
+                    (owner.DeclaredAccessibility == Accessibility.Private && compilation.IsSymbolAccessibleWithin(current, enclosing)
+                     || owner.DeclaredAccessibility is Accessibility.Protected or Accessibility.ProtectedAndInternal or Accessibility.ProtectedOrInternal
+                        && current.DeclaredAccessibility is Accessibility.Protected or Accessibility.ProtectedOrInternal
+                        && SymbolEqualityComparer.Default.Equals(current.ContainingType, enclosing)))
+                {
+                    accessible = true;
+                    break;
+                }
+            }
+            if (!accessible)
+                return false;
+        }
+        return true;
+    }
+
+    private static bool CanBindGuard(IMethodSymbol method, Compilation compilation,
+        string name, ITypeSymbol? argument, System.Threading.CancellationToken token)
+    {
+        var boolean = compilation.GetSpecialType(SpecialType.System_Boolean);
+        var target = argument is null
+            ? compilation.GetTypeByMetadataName("System.Func`1")?.Construct(boolean)
+            : compilation.GetTypeByMetadataName("System.Func`2")?.Construct(argument, boolean);
+        return CanBindDelegate(method, compilation, name, target, token);
+    }
+
+    private static bool TryResolveCancellation(IMethodSymbol method, Compilation compilation, AttributeData attribute,
+        string? factory, System.Threading.CancellationToken token, out long? ticks)
+    {
+        ticks = null;
+        var delay = attribute.NamedArguments.FirstOrDefault(arg => arg.Key == "CancelAfterMicroseconds");
+        if (delay.Key is null)
+        {
+            return factory is null ||
+                compilation.GetTypeByMetadataName("System.Threading.CancellationToken") is { } tokenType &&
+                CanBindDelegate(method, compilation, factory,
+                    compilation.GetTypeByMetadataName("System.Func`1")?.Construct(tokenType), token);
+        }
+
+        // Keep the exact -1 ms Timeout.Infinite sentinel and truncate sub-tick fractions.
+        if (factory is not null || delay.Value.Kind != TypedConstantKind.Primitive || delay.Value.Value is not double timeout ||
+            !(timeout == -1000 || timeout >= 0 && timeout <= TimeoutLimit(compilation)))
+            return false;
+
+        ticks = (long)(timeout * 10d);
+        return true;
+    }
+
+    private static long TimeoutLimit(Compilation compilation) =>
+        compilation.GetTypeByMetadataName("System.TimeSpan")?.GetMembers("FromMicroseconds").Length > 0
+            ? (uint.MaxValue - 1L) * 1000L
+            : int.MaxValue * 1000L;
+
+    private static string? GetStringOption(AttributeData attribute, string key)
+    {
+        foreach (var arg in attribute.NamedArguments)
+        {
+            if (arg.Key == key && arg.Value.Kind == TypedConstantKind.Primitive)
+                return arg.Value.Value as string;
+        }
+
+        return null;
+    }
+
+    private static string EscapeName(string name) =>
+        name == "field" || SyntaxFacts.GetKeywordKind(name) != SyntaxKind.None ? "@" + name : name;
+
+    private static bool HasOverloads(IMethodSymbol method)
+    {
+        for (INamedTypeSymbol? type = method.ContainingType; type is not null; type = type.BaseType)
+        {
+            if (type.GetMembers(method.Name).Any(m => m is IMethodSymbol && !SymbolEqualityComparer.Default.Equals(m, method)))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static ImmutableArray<string> CollectObservesProperties(
+        IMethodSymbol method, Compilation compilation, ImmutableArray<DiagnosticInfo>.Builder diagnostics,
+        System.Threading.CancellationToken token)
+    {
+        var result = ImmutableArray.CreateBuilder<string>();
+        var seen = new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal);
+        INamedTypeSymbol type = method.ContainingType;
+        foreach (AttributeData attr in method.GetAttributes())
         {
             if (attr.AttributeClass?.ToDisplayString() != ObservesPropertyAttributeName)
                 continue;
 
-            // First constructor arg is propertyName
-            if (attr.ConstructorArguments.Length >= 1 && attr.ConstructorArguments[0].Value is string propName)
+            foreach (string name in attr.GetStringArguments())
             {
-                builder ??= ImmutableArray.CreateBuilder<string>();
-                builder.Add(propName);
-
-                // params string[] otherPropertyNames
-                if (attr.ConstructorArguments.Length >= 2 && !attr.ConstructorArguments[1].IsNull)
+                if (!seen.Add(name))
+                    continue;
+                if (!SyntaxFacts.IsValidIdentifier(name) ||
+                    (!HasReadableProperty(type, name, compilation) && GetGeneratedPropertyType(type, name, compilation, token) is null))
                 {
-                    foreach (var item in attr.ConstructorArguments[1].Values)
-                    {
-                        if (item.Value is string otherProp)
-                            builder.Add(otherProp);
-                    }
+                    diagnostics.Add(DiagnosticInfo.Create(
+                        DiagnosticDescriptors.ObservesPropertyNotFound, method, name, type.Name));
+                    continue;
                 }
+
+                result.Add(EscapeName(name));
             }
         }
 
-        return builder?.ToImmutable() ?? ImmutableArray<string>.Empty;
+        return result.ToImmutable();
     }
 
     private static bool IsPartialType(INamedTypeSymbol containingType, System.Threading.CancellationToken token)
@@ -414,78 +475,26 @@ public sealed class DelegateCommandGenerator : IIncrementalGenerator
                     containingType.Name)));
     }
 
-    private static string? ExtractParameterType(IMethodSymbol methodSymbol, bool isAsync)
-    {
-        if (isAsync && methodSymbol.Parameters.Length == 1)
-        {
-            IParameterSymbol param = methodSymbol.Parameters[0];
-            if (!IsCancellationToken(param.Type))
-            {
-                return param.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
-            }
-        }
-        else if (isAsync && methodSymbol.Parameters.Length == 2
-            && IsCancellationToken(methodSymbol.Parameters[1].Type))
-        {
-            return methodSymbol.Parameters[0].Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
-        }
-        else if (!isAsync && methodSymbol.Parameters.Length == 1)
-        {
-            return methodSymbol.Parameters[0].Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
-        }
-
-        return null;
-    }
-
-    private static bool IsAsyncMethod(IMethodSymbol method, Compilation compilation) =>
-        IsAsyncAwaitableReturnType(method.ReturnType, compilation);
-
     private static bool IsCancellationToken(ITypeSymbol type)
     {
         return type.ToDisplayString() == "System.Threading.CancellationToken";
     }
 
-    private static bool IsValidDelegateCommandMethodSignature(IMethodSymbol methodSymbol, bool isAsync, Compilation compilation)
+    private static bool IsValidSignature(IMethodSymbol method, bool isAsync, Compilation compilation)
     {
+        if (method.MethodKind != MethodKind.Ordinary || method.IsGenericMethod ||
+            method.ReturnsByRef || method.ReturnsByRefReadonly ||
+            method.Parameters.Any(static p => p.RefKind != RefKind.None || p.Type.IsRefLikeType ||
+                p.Type.TypeKind is TypeKind.Pointer or TypeKind.FunctionPointer))
+            return false;
+
         if (!isAsync)
-        {
-            return methodSymbol.ReturnsVoid && methodSymbol.Parameters.Length <= 1;
-        }
+            return method.ReturnsVoid && method.Parameters.Length <= 1;
 
-        if (!IsBindingSupportedAsyncReturnType(methodSymbol.ReturnType, compilation))
-            return false;
-
-        if (UsesUnsupportedAsyncReturnWithCancellationToken(methodSymbol, compilation))
-        {
-            return false;
-        }
-
-        if (methodSymbol.Parameters.Length == 0)
-            return true;
-
-        if (methodSymbol.Parameters.Length == 1)
-            return true;
-
-        return methodSymbol.Parameters.Length == 2 && IsCancellationToken(methodSymbol.Parameters[1].Type);
-    }
-
-    private static bool IsValidAsyncDelegateCommandMethodSignature(IMethodSymbol methodSymbol, Compilation compilation)
-    {
-        if (!IsBindingSupportedAsyncReturnType(methodSymbol.ReturnType, compilation))
-            return false;
-
-        if (UsesUnsupportedAsyncReturnWithCancellationToken(methodSymbol, compilation))
-        {
-            return false;
-        }
-
-        if (methodSymbol.Parameters.Length == 0)
-            return true;
-
-        if (methodSymbol.Parameters.Length == 1)
-            return true;
-
-        return methodSymbol.Parameters.Length == 2 && IsCancellationToken(methodSymbol.Parameters[1].Type);
+        return IsAsyncAwaitableReturnType(method.ReturnType, compilation)
+            && !UsesUnsupportedAsyncReturnWithCancellationToken(method, compilation)
+            && (method.Parameters.Length <= 1 ||
+                method.Parameters.Length == 2 && IsCancellationToken(method.Parameters[1].Type));
     }
 
     /// <summary>
@@ -507,39 +516,6 @@ public sealed class DelegateCommandGenerator : IIncrementalGenerator
 
         INamedTypeSymbol? taskOfT = compilation.GetTypeByMetadataName("System.Threading.Tasks.Task`1");
         if (taskOfT is not null && named.IsGenericType && SymbolEqualityComparer.Default.Equals(named.OriginalDefinition, taskOfT))
-        {
-            return true;
-        }
-
-        INamedTypeSymbol? valueTask = compilation.GetTypeByMetadataName("System.Threading.Tasks.ValueTask");
-        if (valueTask is not null && !named.IsGenericType && SymbolEqualityComparer.Default.Equals(returnType, valueTask))
-        {
-            return true;
-        }
-
-        INamedTypeSymbol? valueTaskOfT = compilation.GetTypeByMetadataName("System.Threading.Tasks.ValueTask`1");
-        return valueTaskOfT is not null
-            && named.IsGenericType
-            && SymbolEqualityComparer.Default.Equals(named.OriginalDefinition, valueTaskOfT);
-    }
-
-    /// <summary>
-    /// Async command binding supports non-generic <c>Task</c>, <c>Task&lt;TResult&gt;</c>, non-generic <c>ValueTask</c>, and <c>ValueTask&lt;TResult&gt;</c>.
-    /// </summary>
-    private static bool IsBindingSupportedAsyncReturnType(ITypeSymbol returnType, Compilation compilation)
-    {
-        if (returnType is not INamedTypeSymbol named)
-        {
-            return false;
-        }
-
-        INamedTypeSymbol? task = compilation.GetTypeByMetadataName("System.Threading.Tasks.Task");
-        if (task is not null && !named.IsGenericType && SymbolEqualityComparer.Default.Equals(returnType, task))
-        {
-            return true;
-        }
-
-        if (IsTaskOfTReturnFamily(returnType, compilation))
         {
             return true;
         }
@@ -598,19 +574,6 @@ public sealed class DelegateCommandGenerator : IIncrementalGenerator
             && SymbolEqualityComparer.Default.Equals(named.OriginalDefinition, valueTaskOfT);
     }
 
-    private static bool HasMember(INamedTypeSymbol containingType, string memberName)
-    {
-        for (INamedTypeSymbol? current = containingType; current is not null; current = current.BaseType)
-        {
-            if (current.GetMembers(memberName).Length > 0)
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
     private static ImmutableArray<ISymbol> ResolveMemberNameCandidates(INamedTypeSymbol containingType, string memberName)
     {
         for (INamedTypeSymbol? current = containingType; current is not null; current = current.BaseType)
@@ -625,66 +588,35 @@ public sealed class DelegateCommandGenerator : IIncrementalGenerator
         return ImmutableArray<ISymbol>.Empty;
     }
 
-    private static bool IsValidCanExecuteMember(
-        INamedTypeSymbol containingType,
-        string memberName,
-        IMethodSymbol commandMethod,
-        bool isAsync,
-        Compilation compilation)
+    // Ask the consumer compiler to resolve method groups, overloads, variance and
+    // concrete delegate types in the scope where the generated property will live.
+    private static bool CanBindDelegate(IMethodSymbol method, Compilation compilation, string name,
+        INamedTypeSymbol? target, System.Threading.CancellationToken token, bool catchHandler = false)
     {
-        ImmutableArray<ISymbol> candidates = ResolveMemberNameCandidates(containingType, memberName);
-        if (candidates.IsDefaultOrEmpty)
-        {
+        if (target is null || !SyntaxFacts.IsValidIdentifier(name))
             return false;
-        }
 
-        ITypeSymbol? commandArgType = GetCommandArgumentTypeSymbol(commandMethod, isAsync);
+        INamedTypeSymbol type = method.ContainingType;
+        if (GetGeneratedPropertyType(type, name, compilation, token) is { } generated)
+            return compilation.ClassifyConversion(generated, target).IsImplicit;
+        if (!ResolveMemberNameCandidates(type, name).Any(member => IsReadable(member, type, compilation)) ||
+            method.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(token) is not MethodDeclarationSyntax declaration)
+            return false;
 
-        foreach (ISymbol symbol in candidates)
-        {
-            switch (symbol)
-            {
-                case IMethodSymbol { MethodKind: MethodKind.Ordinary } method:
-                    if (method.ReturnType.SpecialType != SpecialType.System_Boolean)
-                    {
-                        break;
-                    }
-
-                    if (commandArgType is null)
-                    {
-                        if (method.Parameters.Length == 0)
-                        {
-                            return true;
-                        }
-                    }
-                    else if (method.Parameters.Length == 1
-                        && SymbolEqualityComparer.Default.Equals(method.Parameters[0].Type, commandArgType))
-                    {
-                        return true;
-                    }
-
-                    break;
-
-                case IPropertySymbol property:
-                    if (IsFuncDelegateMatching(property.Type, commandArgType))
-                    {
-                        return true;
-                    }
-
-                    break;
-
-                case IFieldSymbol field:
-                    if (IsFuncDelegateMatching(field.Type, commandArgType))
-                    {
-                        return true;
-                    }
-
-                    break;
-            }
-        }
-
-        return false;
+        var model = compilation.GetSemanticModel(declaration.SyntaxTree);
+        var expression = SyntaxFactory.ParseExpression(EscapeName(name));
+        var conversion = model.ClassifyConversion(declaration.Identifier.SpanStart, expression, target);
+        // Overload resolution can select an async void method even when the
+        // candidate that supplied the exception type was synchronous.
+        return conversion.IsImplicit && (!catchHandler || !conversion.IsMethodGroup ||
+            conversion.MethodSymbol is { IsAsync: false, ReturnsVoid: true, Parameters.Length: 1 } selected
+                && selected.Parameters[0].RefKind == RefKind.None);
     }
+
+    private static bool IsReadable(ISymbol member, INamedTypeSymbol type, Compilation compilation) =>
+        member.CanBeReferencedByName && compilation.IsSymbolAccessibleWithin(member, type) &&
+        (member is not IPropertySymbol property ||
+            (property.GetMethod is not null && compilation.IsSymbolAccessibleWithin(property.GetMethod, type)));
 
     private static ITypeSymbol? GetCommandArgumentTypeSymbol(IMethodSymbol method, bool isAsync)
     {
@@ -702,193 +634,87 @@ public sealed class DelegateCommandGenerator : IIncrementalGenerator
         };
     }
 
-    private static bool IsFuncDelegateMatching(ITypeSymbol type, ITypeSymbol? commandArgType)
-    {
-        if (type is not INamedTypeSymbol named || named.DelegateInvokeMethod is null)
-        {
-            return false;
-        }
+    private static bool HasReadableProperty(INamedTypeSymbol type, string name, Compilation compilation) =>
+        ResolveMemberNameCandidates(type, name).Any(member =>
+            member is IPropertySymbol { IsStatic: false, IsIndexer: false } && IsReadable(member, type, compilation));
 
-        IMethodSymbol invoke = named.DelegateInvokeMethod;
-        if (invoke.ReturnType.SpecialType != SpecialType.System_Boolean)
-        {
-            return false;
-        }
-
-        if (commandArgType is null)
-        {
-            return invoke.Parameters.Length == 0;
-        }
-
-        return invoke.Parameters.Length == 1
-            && SymbolEqualityComparer.Default.Equals(invoke.Parameters[0].Type, commandArgType);
-    }
-
-    private static bool HasPropertyInTypeHierarchy(INamedTypeSymbol containingType, string propertyName)
+    private static ITypeSymbol? GetGeneratedPropertyType(
+        INamedTypeSymbol containingType, string propertyName, Compilation compilation,
+        System.Threading.CancellationToken token)
     {
         for (INamedTypeSymbol? current = containingType; current is not null; current = current.BaseType)
         {
-            if (current.GetMembers(propertyName).OfType<IPropertySymbol>().Any())
-            {
-                return true;
-            }
-        }
+            // Declared properties (including partial ones) were already checked by
+            // HasReadableProperty. Do not bypass an inaccessible or hidden getter.
+            if (!current.GetMembers(propertyName).IsEmpty)
+                return null;
 
-        return false;
-    }
-
-    private static bool IsObservableGeneratedProperty(INamedTypeSymbol containingType, string propertyName)
-    {
-        for (INamedTypeSymbol? current = containingType; current is not null; current = current.BaseType)
-        {
             foreach (IFieldSymbol field in current.GetMembers().OfType<IFieldSymbol>())
             {
-                if (HasAttribute(field, ObservablePropertyAttributeName)
-                    && GetObservablePropertyName(field.Name) == propertyName)
-                {
-                    return true;
-                }
-            }
+                if (field.IsImplicitlyDeclared || field.Name.Length == 0 ||
+                    !SymbolEqualityComparer.Default.Equals(field.ContainingAssembly, compilation.Assembly) ||
+                    NamingHelpers.GetPropertyNameFromField(field.Name) != propertyName)
+                    continue;
 
-            foreach (IPropertySymbol property in current.GetMembers().OfType<IPropertySymbol>())
-            {
-                if (HasAttribute(property, ObservablePropertyAttributeName)
-                    && property.Name == propertyName)
-                {
-                    return true;
-                }
-            }
-        }
-
-        return false;
-    }
-
-    private static bool HasAttribute(ISymbol symbol, string attributeName) =>
-        symbol.GetAttributes().Any(attr => attr.AttributeClass?.ToDisplayString() == attributeName);
-
-    private static string GetObservablePropertyName(string fieldName)
-    {
-        if (fieldName.StartsWith("m_") && fieldName.Length > 2)
-            return char.ToUpperInvariant(fieldName[2]) + fieldName.Substring(3);
-        if (fieldName.StartsWith("_") && fieldName.Length > 1)
-            return char.ToUpperInvariant(fieldName[1]) + fieldName.Substring(2);
-        return char.ToUpperInvariant(fieldName[0]) + fieldName.Substring(1);
-    }
-
-    private static string? ResolveCatchType(INamedTypeSymbol containingType, string catchName, Compilation compilation)
-    {
-        INamedTypeSymbol? exceptionType = compilation.GetTypeByMetadataName("System.Exception");
-        if (exceptionType is null)
-            return null;
-
-        foreach (ISymbol member in containingType.GetMembers(catchName))
-        {
-            switch (member)
-            {
-                case IMethodSymbol { Parameters.Length: 1 } method:
-                {
-                    ITypeSymbol parameterType = method.Parameters[0].Type;
-                    if (parameterType is ITypeParameterSymbol typeParameter)
-                    {
-                        ITypeSymbol? constrainedExceptionType = typeParameter.ConstraintTypes
-                            .FirstOrDefault(constraint => IsExceptionTypeOrDerived(constraint, exceptionType));
-
-                        if (constrainedExceptionType is not null
-                            && !SymbolEqualityComparer.Default.Equals(constrainedExceptionType, exceptionType))
-                        {
-                            return constrainedExceptionType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
-                        }
-
-                        return null;
-                    }
-
-                    if (IsExceptionTypeOrDerived(parameterType, exceptionType)
-                        && !SymbolEqualityComparer.Default.Equals(parameterType, exceptionType))
-                    {
-                        return parameterType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
-                    }
-
-                    break;
-                }
-                case IPropertySymbol property:
-                {
-                    if (TryGetActionArgumentType(property.Type, out ITypeSymbol actionArgType)
-                        && IsExceptionTypeOrDerived(actionArgType, exceptionType)
-                        && !SymbolEqualityComparer.Default.Equals(actionArgType, exceptionType))
-                    {
-                        return actionArgType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
-                    }
-
-                    break;
-                }
-                case IFieldSymbol field:
-                {
-                    if (TryGetActionArgumentType(field.Type, out ITypeSymbol actionArgType)
-                        && IsExceptionTypeOrDerived(actionArgType, exceptionType)
-                        && !SymbolEqualityComparer.Default.Equals(actionArgType, exceptionType))
-                    {
-                        return actionArgType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
-                    }
-
-                    break;
-                }
+                var attribute = field.GetAttributes().FirstOrDefault(a =>
+                    a.AttributeClass?.ToDisplayString() == ObservablePropertyAttributeName);
+                if (attribute is not null && ObservablePropertyGenerator.CanGenerateField(field, token, compilation) &&
+                    (ObservablePropertyGenerator.ReadPropertyAccessFromObservablePropertyAttribute(attribute)
+                        != Accessibility.Private || SymbolEqualityComparer.Default.Equals(current, containingType)))
+                    return field.Type;
             }
         }
 
         return null;
     }
 
-    private static bool IsValidCatchHandler(INamedTypeSymbol containingType, string catchName, Compilation compilation)
+    private static bool HasAttribute(ISymbol symbol, string attributeName) =>
+        symbol.GetAttributes().Any(attr => attr.AttributeClass?.ToDisplayString() == attributeName);
+
+    private static bool TryResolveCatch(GeneratorAttributeSyntaxContext context, string name,
+        System.Threading.CancellationToken token, out string? catchType)
     {
-        INamedTypeSymbol? exceptionType = compilation.GetTypeByMetadataName("System.Exception");
-        if (exceptionType is null)
+        catchType = null;
+        Compilation compilation = context.SemanticModel.Compilation;
+        INamedTypeSymbol containingType = context.TargetSymbol.ContainingType!;
+        if (compilation.GetTypeByMetadataName("System.Exception") is not { } exception ||
+            compilation.GetTypeByMetadataName("System.Action`1") is not { } action)
             return false;
 
-        foreach (ISymbol member in containingType.GetMembers(catchName))
+        ITypeSymbol? selected = null;
+        foreach (ISymbol member in ResolveMemberNameCandidates(containingType, name))
         {
-            switch (member)
+            if (!IsReadable(member, containingType, compilation))
+                continue;
+
+            ITypeSymbol? candidate = member switch
             {
-                case IMethodSymbol { Parameters.Length: 1 } method:
-                {
-                    ITypeSymbol parameterType = method.Parameters[0].Type;
-                    if (parameterType is ITypeParameterSymbol typeParameter)
-                    {
-                        if (typeParameter.ConstraintTypes.Any(constraint => IsExceptionTypeOrDerived(constraint, exceptionType)))
-                        {
-                            return true;
-                        }
-                    }
-                    else if (IsExceptionTypeOrDerived(parameterType, exceptionType))
-                    {
-                        return true;
-                    }
+                IMethodSymbol { ReturnsVoid: true, IsAsync: false, Parameters.Length: 1 } method
+                    when method.Parameters[0].RefKind == RefKind.None => method.Parameters[0].Type,
+                IPropertySymbol property when TryGetActionArgumentType(property.Type, out var argument) => argument,
+                IFieldSymbol field when TryGetActionArgumentType(field.Type, out var argument) => argument,
+                _ => null
+            };
 
-                    break;
-                }
-                case IPropertySymbol property:
-                {
-                    if (TryGetActionArgumentType(property.Type, out ITypeSymbol actionArgType)
-                        && IsExceptionTypeOrDerived(actionArgType, exceptionType))
-                    {
-                        return true;
-                    }
+            if (candidate is ITypeParameterSymbol parameter)
+                candidate = parameter.ConstraintTypes.FirstOrDefault(t => IsExceptionTypeOrDerived(t, exception));
 
-                    break;
-                }
-                case IFieldSymbol field:
-                {
-                    if (TryGetActionArgumentType(field.Type, out ITypeSymbol actionArgType)
-                        && IsExceptionTypeOrDerived(actionArgType, exceptionType))
-                    {
-                        return true;
-                    }
+            if (candidate is null || !IsExceptionTypeOrDerived(candidate, exception)
+                || !CanBindDelegate((IMethodSymbol)context.TargetSymbol, compilation, name, action.Construct(candidate), token, catchHandler: true))
+                continue;
 
-                    break;
-                }
-            }
+            // Two different exception filters have no unique meaning without a user choice.
+            if (selected is not null && !SymbolEqualityComparer.Default.Equals(selected, candidate))
+                return false;
+            selected = candidate;
         }
 
-        return false;
+        if (selected is null)
+            return false;
+
+        if (!SymbolEqualityComparer.Default.Equals(selected, exception))
+            catchType = selected.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+        return true;
     }
 
     private static bool TryGetActionArgumentType(ITypeSymbol type, out ITypeSymbol argumentType)
@@ -922,25 +748,11 @@ public sealed class DelegateCommandGenerator : IIncrementalGenerator
         return false;
     }
 
-    private static bool SupportsFieldKeyword(GeneratorAttributeSyntaxContext context)
-    {
-#if ROSLYN_4_12_0_OR_GREATER
-        var parseOptions = (CSharpParseOptions)context.SemanticModel.SyntaxTree.Options;
-        // field keyword is stable in C# 14 (1400), preview in C# 13 (Roslyn 4.12+)
-        return (int)parseOptions.LanguageVersion >= 1400;
-#else
-        return false;
-#endif
-    }
-
-    /// <summary>
-    /// Prism assemblies may expose <c>AsyncDelegateCommand</c> metadata that is not callable from user code.
-    /// Require both arity forms to be accessible from the compilation assembly (matches Prism 9 + MvvmAIO.Prism.Bcl.Commands).
-    /// </summary>
-    private static bool HasConsumerVisibleAsyncDelegateCommandTypes(Compilation compilation)
-    {
-        return compilation.HasAccessibleTypeWithMetadataName("Prism.Commands.AsyncDelegateCommand")
-            && compilation.HasAccessibleTypeWithMetadataName("Prism.Commands.AsyncDelegateCommand`1");
-    }
+    // Compilation.GetTypeByMetadataName follows the global alias. Scanning every
+    // referenced assembly would also pick up extern-alias-only types.
+    private static bool HasConsumerVisibleAsyncDelegateCommandTypes(Compilation compilation) =>
+        compilation.GetTypeByMetadataName("Prism.Commands.AsyncDelegateCommand") is { } command &&
+        compilation.GetTypeByMetadataName("Prism.Commands.AsyncDelegateCommand`1") is { } generic &&
+        compilation.IsSymbolAccessibleWithin(command, compilation.Assembly) &&
+        compilation.IsSymbolAccessibleWithin(generic, compilation.Assembly);
 }
-

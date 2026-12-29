@@ -5,6 +5,7 @@ using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Prism.SourceGenerators.Extensions;
+using Prism.SourceGenerators.Helpers;
 
 namespace Prism.SourceGenerators.Diagnostics;
 
@@ -48,12 +49,12 @@ public sealed class UsePartialPropertyForObservablePropertyAnalyzer : Diagnostic
             }
 
             INamedTypeSymbol containingType = field.ContainingType;
-            if (!IsPartialType(containingType))
+            if (!IsPartialHierarchy(containingType))
             {
                 continue;
             }
 
-            if (field.DeclaredAccessibility != Accessibility.Private)
+            if (!CanConvert(semanticModel.Compilation, variable, field))
             {
                 continue;
             }
@@ -68,15 +69,63 @@ public sealed class UsePartialPropertyForObservablePropertyAnalyzer : Diagnostic
     private static bool HasAttribute(ISymbol symbol, string attributeName) =>
         symbol.GetAttributes().Any(attr => attr.AttributeClass?.ToDisplayString() == attributeName);
 
-    private static bool IsPartialType(INamedTypeSymbol type) =>
-        type.DeclaringSyntaxReferences
-            .Select(reference => reference.GetSyntax())
-            .OfType<TypeDeclarationSyntax>()
-            .Any(syntax => syntax.Modifiers.Any(SyntaxKind.PartialKeyword));
-
-    private static bool SupportsPartialPropertyObservableProperty(Compilation compilation)
+    private static bool IsPartialHierarchy(INamedTypeSymbol type)
     {
-        LanguageVersion languageVersion = ((CSharpCompilation)compilation).LanguageVersion;
-        return languageVersion == LanguageVersion.Preview || (int)languageVersion >= 1300;
+        for (var current = type; current != null; current = current.ContainingType)
+        {
+            foreach (var reference in current.DeclaringSyntaxReferences)
+                if (reference.GetSyntax() is TypeDeclarationSyntax syntax && !syntax.Modifiers.Any(SyntaxKind.PartialKeyword))
+                    return false;
+        }
+        return true;
+    }
+
+    internal static bool SupportsPartialPropertyObservableProperty(Compilation compilation)
+    {
+#if ROSLYN_4_12_0_OR_GREATER
+        return (int)((CSharpCompilation)compilation).LanguageVersion >= 1300;
+#else
+        return false;
+#endif
+    }
+
+    internal static bool CanConvert(Compilation compilation, VariableDeclaratorSyntax variable, IFieldSymbol field)
+    {
+        if (!SupportsPartialPropertyObservableProperty(compilation) ||
+            field.DeclaredAccessibility != Accessibility.Private || field.IsStatic || field.IsVolatile ||
+            field.IsReadOnly || field.IsFixedSizeBuffer || field.Name.Length == 0 ||
+            (variable.Initializer != null && !compilation.SupportsFieldKeyword()) ||
+            variable.Parent?.Parent is not FieldDeclarationSyntax declaration)
+            return false;
+
+        string name = NamingHelpers.GetPropertyNameFromField(field.Name);
+        if (!SyntaxFacts.IsValidIdentifier(name) || field.Name == name || field.ContainingType.Name == name ||
+            field.ContainingType.GetMembers().OfType<IFieldSymbol>().Any(other =>
+                !SymbolEqualityComparer.Default.Equals(field, other) && !other.IsImplicitlyDeclared &&
+                other.Name.Length > 0 && NamingHelpers.GetPropertyNameFromField(other.Name) == name &&
+                HasAttribute(other, ObservablePropertyAttributeName)) ||
+            field.ContainingType.GetMembers(name).Any(m => m.DeclaringSyntaxReferences
+                .Any(r => !r.SyntaxTree.FilePath.EndsWith(".g.cs", System.StringComparison.OrdinalIgnoreCase))))
+            return false;
+
+        // Explicit field targets and storage-only attributes need a manual migration.
+        if (declaration.AttributeLists.Any(a => a.Target != null) ||
+            declaration.DescendantTrivia().Any(t => declaration.Span.Contains(t.Span) &&
+                !t.IsKind(SyntaxKind.WhitespaceTrivia) && !t.IsKind(SyntaxKind.EndOfLineTrivia)))
+            return false;
+
+        foreach (var attribute in field.GetAttributes())
+        {
+            if (attribute.AttributeClass is not { TypeKind: TypeKind.Class } type) return false;
+            for (var current = type; current != null; current = current.BaseType)
+            {
+                var usage = current.GetAttributes().FirstOrDefault(a => a.AttributeClass?.ToDisplayString() == "System.AttributeUsageAttribute");
+                if (usage == null) continue;
+                if (!usage.TryGetConstructorArgument(0, out int targets) || (targets & (int)System.AttributeTargets.Property) == 0)
+                    return false;
+                break;
+            }
+        }
+        return true;
     }
 }

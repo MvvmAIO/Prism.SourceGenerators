@@ -18,7 +18,7 @@
 
 ## MSBuild 选择 Roslyn 目录
 
-`MvvmAIO.Prism.SourceGenerators.targets` 读取编译器文件版本 → `roslyn4.0` / `4.3` / `4.12` / `5.0`；失败回退 **4.12**。
+SDK 根据编译器兼容性选择一份 `roslyn4.0`、`roslyn4.3`、`roslyn4.12` 或 `roslyn5.0` 分析器。导入开关关闭、存在本地分析器项目或仅间接依赖时，targets 只移除本包的分析器。Core 作为运行时依赖传递，显式 Core 引用优先。
 
 本地 `ProjectReference` 生成器时设 `MvvmAIOPrismSourceGeneratorsImportAnalyzers=false` 避免重复 analyzer。
 
@@ -26,9 +26,9 @@
 
 忽略：`Prism.Core`、`Microsoft.CodeAnalysis.*`、`Microsoft.Bcl.AsyncInterfaces`。`PolyfillVersion` 与 `PrismSourceGeneratorsTestsRoslynVersion` 在 `Directory.Build.props` 集中维护。
 
-## 已知局限
+## 构建与发布
 
-- `System.IO.Hashing` 来自 Bcl.Commands targets 的上游警告，不阻断 CI。
+- `Prism.Bcl.Commands` 使用 .NET SDK 内置的 Source Link，避免把 `System.IO.Hashing` 作为构建依赖引入 `net8.0`。
 - 两个包由同一个 [Trusted Publishing 工作流](../PUBLISHING.md) 发布。
 
 ## 参考

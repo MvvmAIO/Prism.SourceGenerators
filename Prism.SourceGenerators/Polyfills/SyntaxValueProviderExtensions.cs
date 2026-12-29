@@ -7,6 +7,7 @@
 using System;
 using System.Collections.Immutable;
 using System.Threading;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 using Prism.SourceGenerators.Extensions;
 
@@ -41,7 +42,23 @@ internal static class SyntaxValueProviderExtensions
                         return null;
                     }
 
-                    if (!symbol.TryGetAttributeWithFullyQualifiedMetadataName(fullyQualifiedMetadataName, out AttributeData? attributeData))
+                    // Attribute lists belong to the field declaration, not its individual variables.
+                    SyntaxNode declaration = context.Node is VariableDeclaratorSyntax { Parent.Parent: FieldDeclarationSyntax field }
+                        ? field : context.Node;
+                    var attributes = ImmutableArray.CreateBuilder<AttributeData>();
+                    foreach (AttributeData attribute in symbol.GetAttributes())
+                    {
+                        token.ThrowIfCancellationRequested();
+                        if (attribute.ApplicationSyntaxReference is { } reference &&
+                            reference.SyntaxTree == declaration.SyntaxTree &&
+                            reference.GetSyntax(token).Parent?.Parent == declaration &&
+                            attribute.AttributeClass?.HasFullyQualifiedMetadataName(fullyQualifiedMetadataName) == true)
+                        {
+                            attributes.Add(attribute);
+                        }
+                    }
+
+                    if (attributes.Count == 0)
                     {
                         return null;
                     }
@@ -55,7 +72,7 @@ internal static class SyntaxValueProviderExtensions
                         targetNode: context.Node,
                         targetSymbol: symbol,
                         semanticModel: context.SemanticModel,
-                        attributes: ImmutableArray.Create(attributeData));
+                        attributes: attributes.ToImmutable());
 
                     return new Option<T>(transform(syntaxContext, token));
                 })

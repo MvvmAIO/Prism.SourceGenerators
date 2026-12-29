@@ -16,9 +16,6 @@ internal static class BindableBaseMetadataExtractor
 {
     public const string BindableBaseAttributeMetadataName = "Prism.SourceGenerators.BindableBaseAttribute";
 
-    private const string BindableBaseFullName = "Prism.Mvvm.BindableBase";
-    private const string INotifyPropertyChangingMetadataName = "System.ComponentModel.INotifyPropertyChanging";
-
     public static Result<BindableBaseGenerationInfo> ExtractGenerationInfo(
         GeneratorAttributeSyntaxContext context,
         CancellationToken token)
@@ -43,62 +40,16 @@ internal static class BindableBaseMetadataExtractor
 
         Compilation compilation = context.SemanticModel.Compilation;
 
-        if (BindableValidatorMetadataExtractor.TypeHasBindableValidatorAttribute(classSymbol, compilation))
-        {
-            return new Result<BindableBaseGenerationInfo>(default!, ImmutableArray<DiagnosticInfo>.Empty);
-        }
+        if (!PropertyChangingAnalysis.EmitsBindableBase(classSymbol))
+            return new(default!, ImmutableArray<DiagnosticInfo>.Empty);
 
-        bool inheritsBindableBase = false;
-        for (INamedTypeSymbol? baseType = classSymbol.BaseType; baseType is not null; baseType = baseType.BaseType)
-        {
-            if (baseType.ToDisplayString() == BindableBaseFullName)
-            {
-                inheritsBindableBase = true;
-                break;
-            }
-        }
+        var changed = PropertyChangingAnalysis.Resolve(classSymbol, false, compilation, token, out var changedProblem);
+        var changing = PropertyChangingAnalysis.Resolve(classSymbol, true, compilation, token, out var changingProblem);
+        if ((changedProblem ?? changingProblem) is { } failure)
+            return new(default!, ImmutableArray.Create(DiagnosticInfo.Create(
+                ObservableDiagnostics.IncompatibleHelper, classSymbol, classSymbol.Name, failure)));
 
-        if (inheritsBindableBase)
-        {
-            return new Result<BindableBaseGenerationInfo>(default!, ImmutableArray<DiagnosticInfo>.Empty);
-        }
-
-        bool implementsINPC = classSymbol.AllInterfaces.Any(
-            static i => i.ToDisplayString() == "System.ComponentModel.INotifyPropertyChanged");
-
-        if (implementsINPC)
-        {
-            bool baseImplementsINPC = false;
-            for (INamedTypeSymbol? baseType = classSymbol.BaseType; baseType is not null; baseType = baseType.BaseType)
-            {
-                if (baseType.AllInterfaces.Any(
-                    static i => i.ToDisplayString() == "System.ComponentModel.INotifyPropertyChanged"))
-                {
-                    baseImplementsINPC = true;
-                    break;
-                }
-            }
-
-            if (baseImplementsINPC)
-            {
-                return new Result<BindableBaseGenerationInfo>(default!, ImmutableArray<DiagnosticInfo>.Empty);
-            }
-        }
-
-        bool emitChangingInterfaceAndMembers = !TypeOrBaseImplementsINotifyPropertyChanging(classSymbol, compilation);
-        HierarchyInfo hierarchy = HierarchyInfo.From(classSymbol);
-
-        return new Result<BindableBaseGenerationInfo>(
-            new BindableBaseGenerationInfo(hierarchy, emitChangingInterfaceAndMembers),
+        return new(new BindableBaseGenerationInfo(HierarchyInfo.From(classSymbol), changed, changing),
             ImmutableArray<DiagnosticInfo>.Empty);
-    }
-
-    public static bool TypeOrBaseImplementsINotifyPropertyChanging(INamedTypeSymbol classSymbol, Compilation compilation)
-    {
-        INamedTypeSymbol? iface = compilation.GetTypeByMetadataName(INotifyPropertyChangingMetadataName);
-        if (iface is null)
-            return false;
-
-        return classSymbol.AllInterfaces.Contains(iface, SymbolEqualityComparer.Default);
     }
 }

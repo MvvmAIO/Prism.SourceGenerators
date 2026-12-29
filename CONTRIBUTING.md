@@ -26,7 +26,8 @@ Technical discussion in issues and PRs may be in English or Chinese.
 
 | Requirement | Notes |
 |-------------|--------|
-| **.NET 10 SDK** | Required to build this repository. |
+| **.NET 10 SDK** | Required to build this repository. See the feature band in global.json. |
+| **.NET 8 SDK and runtime** | Required by the net8.0 test hosts. Installing only the .NET 10 runtime leaves these hosts unable to start. |
 | **IDE** | Visual Studio **2022 17.13+**, **Rider**, or **VS Code with C# Dev Kit** — solution entry is **`.slnx`**. |
 
 Clone and restore as usual:
@@ -82,6 +83,8 @@ dotnet run --project build/_build.csproj -- --target Pack --configuration Releas
 
 - **Unit tests** use **xUnit v3** and often **Verify** (`Verify.XunitV3`). If intentional output changes, refresh snapshots using the workflow documented for Verify (accept changes in the test harness / diff tool).
 - **Integration tests** cover packaging and analyzer scenarios (e.g. **PSG3002** with and without **`MvvmAIO.Prism.Bcl.Commands`**).
+
+Review [Verify maintenance and SponsorCheck requirements](https://github.com/VerifyTests/Verify/blob/main/docs/maintenance-fee.md) separately before updating Verify, especially across major versions. Keep the current pin until the applicable terms and build requirements have been reviewed.
 
 If a PR changes emitted source or diagnostics, update or add tests and any **`.verified.`** files deliberately—do not bulk-delete snapshots without review.
 

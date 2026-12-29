@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Prism.SourceGenerators.Diagnostics;
 using Prism.SourceGenerators.Extensions;
@@ -20,7 +21,7 @@ public sealed class BindableValidatorGenerator : IIncrementalGenerator
             context.SyntaxProvider
                 .ForAttributeWithMetadataName(
                     BindableValidatorMetadataExtractor.BindableValidatorAttributeMetadataName,
-                    static (node, _) => node is ClassDeclarationSyntax,
+                    static (node, _) => node is ClassDeclarationSyntax || node.IsKind(SyntaxKind.RecordDeclaration),
                     static (ctx, token) => BindableValidatorMetadataExtractor.ExtractGenerationInfo(ctx, token));
 
         context.RegisterSourceOutput(

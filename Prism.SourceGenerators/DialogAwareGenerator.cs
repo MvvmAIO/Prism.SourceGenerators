@@ -18,7 +18,7 @@ public sealed class DialogAwareGenerator : IIncrementalGenerator
             context.SyntaxProvider
                 .ForAttributeWithMetadataName(
                     DialogAwareMetadataExtractor.DialogAwareAttributeMetadataName,
-                    static (node, _) => node is ClassDeclarationSyntax,
+                    static (node, _) => node is ClassDeclarationSyntax or RecordDeclarationSyntax,
                     static (ctx, token) => DialogAwareMetadataExtractor.ExtractGenerationInfo(ctx, token));
 
         context.RegisterSourceOutput(

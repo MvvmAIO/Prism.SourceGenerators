@@ -12,7 +12,7 @@
 
 ## 决策
 
-为同一套生成器源码编译 **四套** `Prism.SourceGenerators.dll`，分别打入 NuGet 的 `analyzers/dotnet/roslyn4.0|4.3|4.12|5.0/cs/`。MSBuild targets 根据 `CscToolPath` 文件版本选择路径，无法解析时回退 **roslyn4.12**。
+为同一套生成器源码编译 **四套** `Prism.SourceGenerators.dll`，分别打入 NuGet 的 `analyzers/dotnet/roslyn4.0|4.3|4.12|5.0/cs/`。SDK 根据编译器兼容性选择一份 `roslyn4.0`、`roslyn4.3`、`roslyn4.12` 或 `roslyn5.0` 分析器。导入开关关闭、存在本地分析器项目或仅间接依赖时，targets 只移除本包的分析器。Core 作为运行时依赖传递，显式 Core 引用优先。
 
 ## 后果
 

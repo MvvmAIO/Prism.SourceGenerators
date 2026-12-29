@@ -177,7 +177,9 @@ public sealed class DiagnosticTests
         """)]
     public void Reports_expected_diagnostic_for_invalid_input(string diagnosticId, string source)
     {
-        GeneratorRunOutput output = GeneratorTestHarness.Run(source);
+        // These two inputs intentionally use nameof on an undefined symbol.
+        GeneratorRunOutput output = GeneratorTestHarness.Run(source,
+            expectedCompilerErrors: diagnosticId is "PSG2003" or "PSG2004" ? ["CS0103"] : []);
 
         bool containsExpectedDiagnostic = output.Diagnostics.Any(d => d.Id == diagnosticId);
 
