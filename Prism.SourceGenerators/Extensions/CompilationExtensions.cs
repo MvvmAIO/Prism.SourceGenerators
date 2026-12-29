@@ -17,6 +17,16 @@ namespace Prism.SourceGenerators.Extensions;
 /// </summary>
 internal static class CompilationExtensions
 {
+    // Preview is relative to the compiler. Roslyn 4.0 and 4.3 predate field-backed properties.
+    public static bool SupportsFieldKeyword(this Compilation compilation)
+    {
+#if ROSLYN_4_12_0_OR_GREATER
+        return (int)((CSharpCompilation)compilation).LanguageVersion >= 1400;
+#else
+        return false;
+#endif
+    }
+
     /// <summary>
     /// Checks whether a given compilation (assumed to be for C#) is using at least a given language version.
     /// </summary>

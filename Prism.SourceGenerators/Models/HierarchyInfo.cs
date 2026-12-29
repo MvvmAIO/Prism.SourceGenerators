@@ -48,7 +48,8 @@ internal sealed partial record HierarchyInfo(string FilenameHint, string Metadat
         return new(
             typeSymbol.GetFullyQualifiedMetadataName(),
             typeSymbol.MetadataName,
-            typeSymbol.ContainingNamespace.ToDisplayString(new(typeQualificationStyle: NameAndContainingTypesAndNamespaces)),
+            typeSymbol.ContainingNamespace.ToDisplayString(new(typeQualificationStyle: NameAndContainingTypesAndNamespaces,
+                miscellaneousOptions: SymbolDisplayMiscellaneousOptions.EscapeKeywordIdentifiers)),
             hierarchy.ToImmutable(),
             ((CSharpParseOptions)typeSymbol.DeclaringSyntaxReferences[0].SyntaxTree.Options).LanguageVersion >= LanguageVersion.CSharp8);
     }

@@ -35,6 +35,11 @@ internal sealed record TypeInfo(string QualifiedName, TypeKind Kind, bool IsReco
         // and close brace tokens, otherwise member declarations will not be formatted correctly.
         return Kind switch
         {
+            TypeKind.Struct when IsRecord =>
+                RecordDeclaration(Token(SyntaxKind.RecordKeyword), QualifiedName)
+                .WithClassOrStructKeyword(Token(SyntaxKind.StructKeyword))
+                .WithOpenBraceToken(Token(SyntaxKind.OpenBraceToken))
+                .WithCloseBraceToken(Token(SyntaxKind.CloseBraceToken)),
             TypeKind.Struct => StructDeclaration(QualifiedName),
             TypeKind.Interface => InterfaceDeclaration(QualifiedName),
             TypeKind.Class when IsRecord =>

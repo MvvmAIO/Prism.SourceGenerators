@@ -89,11 +89,28 @@ internal abstract partial record TypedConstantInfo
             /// <inheritdoc/>
             public override ExpressionSyntax GetSyntax()
             {
+                // Preserve the original boxed type and constructor overload for narrow
+                // integers, and use the named constants for non-finite floating-point values.
+                switch (Value)
+                {
+                    case byte b: return CastExpression(PredefinedType(Token(SyntaxKind.ByteKeyword)), Number(b));
+                    case sbyte sb: return CastExpression(PredefinedType(Token(SyntaxKind.SByteKeyword)), Number(sb));
+                    case short sh: return CastExpression(PredefinedType(Token(SyntaxKind.ShortKeyword)), Number(sh));
+                    case ushort ush: return CastExpression(PredefinedType(Token(SyntaxKind.UShortKeyword)), Number(ush));
+                    case char c: return LiteralExpression(SyntaxKind.CharacterLiteralExpression, Literal(c));
+                    case double d when double.IsNaN(d): return ParseExpression("double.NaN");
+                    case double d when double.IsPositiveInfinity(d): return ParseExpression("double.PositiveInfinity");
+                    case double d when double.IsNegativeInfinity(d): return ParseExpression("double.NegativeInfinity");
+                    case float f when float.IsNaN(f): return ParseExpression("float.NaN");
+                    case float f when float.IsPositiveInfinity(f): return ParseExpression("float.PositiveInfinity");
+                    case float f when float.IsNegativeInfinity(f): return ParseExpression("float.NegativeInfinity");
+                }
+
+                static ExpressionSyntax Number(int value) =>
+                    LiteralExpression(SyntaxKind.NumericLiteralExpression, Literal(value));
+
                 return LiteralExpression(SyntaxKind.NumericLiteralExpression, Value switch
                 {
-                    byte b => Literal(b),
-                    char c => Literal(c),
-
                     // For doubles, we need to manually format it and always add the trailing "D" suffix.
                     // This ensures that the correct type is produced if the expression was assigned to
                     // an object (eg. the literal was used in an attribute object parameter/property).
@@ -103,11 +120,8 @@ internal abstract partial record TypedConstantInfo
                     float f => Literal(f),
                     int i => Literal(i),
                     long l => Literal(l),
-                    sbyte sb => Literal(sb),
-                    short sh => Literal(sh),
                     uint ui => Literal(ui),
                     ulong ul => Literal(ul),
-                    ushort ush => Literal(ush),
                     _ => throw new ArgumentException("Invalid primitive type")
                 });
             }
@@ -139,7 +153,7 @@ internal abstract partial record TypedConstantInfo
         {
             // We let Roslyn parse the value expression, so that it can automatically handle both positive and negative values. This
             // is needed because negative values have a different syntax tree (UnaryMinusExpression holding the numeric expression).
-            ExpressionSyntax valueExpression = ParseExpression(Value.ToString());
+            ExpressionSyntax valueExpression = ParseExpression(Convert.ToString(Value, CultureInfo.InvariantCulture));
 
             // If the value is negative, we have to put parentheses around them (to avoid CS0075 errors)
             if (valueExpression is PrefixUnaryExpressionSyntax unaryExpression && unaryExpression.IsKind(SyntaxKind.UnaryMinusExpression))
@@ -155,12 +169,13 @@ internal abstract partial record TypedConstantInfo
     /// <summary>
     /// A <see cref="TypedConstantInfo"/> type representing a <see langword="null"/> value.
     /// </summary>
-    public sealed record Null : TypedConstantInfo
+    public sealed record Null(string? TargetType = null) : TypedConstantInfo
     {
         /// <inheritdoc/>
         public override ExpressionSyntax GetSyntax()
         {
-            return LiteralExpression(SyntaxKind.NullLiteralExpression);
+            var literal = LiteralExpression(SyntaxKind.NullLiteralExpression);
+            return TargetType is null ? literal : CastExpression(ParseTypeName(TargetType), literal);
         }
     }
 }
