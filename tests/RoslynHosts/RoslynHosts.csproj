@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <HostBand Condition="'$(HostBand)' == ''">4120</HostBand>
+    <HostVersion Condition="'$(HostBand)' == '4001'">4.0.1</HostVersion>
+    <HostVersion Condition="'$(HostBand)' == '4031'">4.3.1</HostVersion>
+    <HostVersion Condition="'$(HostBand)' == '4120'">$(PrismSourceGeneratorsTestsRoslynVersion)</HostVersion>
+    <HostVersion Condition="'$(HostBand)' == '5000'">5.0.0</HostVersion>
+    <OutputPath>bin/$(Configuration)/$(HostBand)/</OutputPath>
+    <IntermediateOutputPath>obj/$(Configuration)/$(HostBand)/</IntermediateOutputPath>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp.Workspaces" Version="$(HostVersion)" />
+    <PackageReference Include="Microsoft.Bcl.AsyncInterfaces" Version="8.0.0" Condition="'$(HostBand)' == '4120'" />
+    <PackageReference Include="Microsoft.Bcl.AsyncInterfaces" Version="9.0.0" Condition="'$(HostBand)' == '5000'" />
+    <PackageReference Include="Prism.Core" Version="8.1.97" />
+    <!-- Prism.Avalonia 8 pulls System.Drawing.Common 4.7.0 via ConfigurationManager (GHSA-rxg9-xrhp-64gj). -->
+    <PackageReference Include="System.Drawing.Common" Version="4.7.2" PrivateAssets="all" />
+    <PackageReference Include="Prism.Avalonia" Version="8.1.97.11073" />
+    <ProjectReference Include="../../Prism.SourceGenerators.Roslyn$(HostBand)/Prism.SourceGenerators.Roslyn$(HostBand).csproj" />
+    <ProjectReference Include="../../Prism.SourceGenerators.Core/Prism.SourceGenerators.Core.csproj" />
+    <ProjectReference Include="../../Prism.Bcl.Commands/Prism.Bcl.Commands.csproj" />
+  </ItemGroup>
+</Project>
