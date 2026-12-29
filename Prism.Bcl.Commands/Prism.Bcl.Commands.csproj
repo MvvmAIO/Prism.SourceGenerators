@@ -17,6 +17,7 @@
 		<PackageProjectUrl>https://github.com/MvvmAIO/Prism.SourceGenerators</PackageProjectUrl>
 		<RepositoryUrl>https://github.com/MvvmAIO/Prism.SourceGenerators</RepositoryUrl>
 		<RepositoryType>git</RepositoryType>
+		<!-- The SDK provides Source Link for all targets without a System.IO.Hashing package dependency. -->
 		<PublishRepositoryUrl>true</PublishRepositoryUrl>
 		<EmbedUntrackedSources>true</EmbedUntrackedSources>
 		<PackageLicenseExpression>MIT</PackageLicenseExpression>
@@ -24,7 +25,6 @@
 	</PropertyGroup>
 
 	<ItemGroup>
-		<PackageReference Include="Microsoft.SourceLink.GitHub" Version="11.0.101" PrivateAssets="all" />
 		<PackageReference Include="Prism.Core" Version="8.1.97" />
 		<PackageReference Include="System.Threading.Tasks.Extensions" Version="4.6.3" Condition="'$(TargetFramework)' == 'netstandard2.0'" />
 	</ItemGroup>

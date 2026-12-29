@@ -42,6 +42,7 @@ public sealed class Prism8PackagingIntegrationTests
         GeneratorRunOutput output = RunGenerators(includeMvvmBclCommands: false);
 
         Diagnostic[] psg3002 = output.Diagnostics.Where(static d => d.Id == "PSG3002").ToArray();
+        Assert.Single(psg3002);
         Assert.True(
             psg3002.Length > 0,
             "Expected PSG3002. Diagnostics: "
@@ -106,11 +107,11 @@ public sealed class Prism8PackagingIntegrationTests
             generators: generators.Select(static g => g.AsSourceGenerator()),
             parseOptions: parseOptions);
 
-        driver = driver.RunGeneratorsAndUpdateCompilation(compilation, out _, out ImmutableArray<Diagnostic> driverDiagnostics);
+        driver = driver.RunGeneratorsAndUpdateCompilation(compilation, out Compilation outputCompilation, out _);
 
+        Assert.Empty(outputCompilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error));
         GeneratorDriverRunResult runResult = driver.GetRunResult();
-        ImmutableArray<Diagnostic> generatorDiagnostics = runResult.Diagnostics
-            .AddRange(runResult.Results.SelectMany(static r => r.Diagnostics));
+        ImmutableArray<Diagnostic> generatorDiagnostics = runResult.Diagnostics;
 
         ImmutableArray<GeneratedSource> generatedSources = runResult.Results
             .SelectMany(static result => result.GeneratedSources)
@@ -118,7 +119,7 @@ public sealed class Prism8PackagingIntegrationTests
             .Select(static item => new GeneratedSource(item.HintName, item.SourceText.ToString()))
             .ToImmutableArray();
 
-        return new GeneratorRunOutput(generatedSources, generatorDiagnostics.AddRange(driverDiagnostics));
+        return new GeneratorRunOutput(generatedSources, generatorDiagnostics);
     }
 
     private static IEnumerable<MetadataReference> BuildReferences(bool includeMvvmBclCommands)

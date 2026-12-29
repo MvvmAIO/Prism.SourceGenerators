@@ -1,54 +1,33 @@
 <Project>
   <PropertyGroup>
-    <!-- Set to false when referencing the generator via ProjectReference (e.g. samples). -->
     <MvvmAIOPrismSourceGeneratorsImportAnalyzers Condition="'$(MvvmAIOPrismSourceGeneratorsImportAnalyzers)' == ''">true</MvvmAIOPrismSourceGeneratorsImportAnalyzers>
   </PropertyGroup>
 
-  <Choose>
-    <When Condition="'$(MvvmAIOPrismSourceGeneratorsImportAnalyzers)' == 'true'">
-      <PropertyGroup>
-        <_MvvmAIOPrismSourceGeneratorsCscPath>$(CscToolPath)$(CscToolExe)</_MvvmAIOPrismSourceGeneratorsCscPath>
-        <_MvvmAIOPrismSourceGeneratorsCscVersion Condition="Exists('$(_MvvmAIOPrismSourceGeneratorsCscPath)')">$([System.Diagnostics.FileVersionInfo]::GetVersionInfo('$(_MvvmAIOPrismSourceGeneratorsCscPath)').FileVersion)</_MvvmAIOPrismSourceGeneratorsCscVersion>
-        <_MvvmAIOPrismSourceGeneratorsCscMajor Condition="'$(_MvvmAIOPrismSourceGeneratorsCscVersion)' != ''">$([System.Version]::Parse('$(_MvvmAIOPrismSourceGeneratorsCscVersion)').Major)</_MvvmAIOPrismSourceGeneratorsCscMajor>
-        <_MvvmAIOPrismSourceGeneratorsCscMinor Condition="'$(_MvvmAIOPrismSourceGeneratorsCscVersion)' != ''">$([System.Version]::Parse('$(_MvvmAIOPrismSourceGeneratorsCscVersion)').Minor)</_MvvmAIOPrismSourceGeneratorsCscMinor>
-        <_MvvmAIOPrismSourceGeneratorsAnalyzerDir Condition="'$(_MvvmAIOPrismSourceGeneratorsAnalyzerDir)' == '' and '$(_MvvmAIOPrismSourceGeneratorsCscMajor)' == '4' and '$(_MvvmAIOPrismSourceGeneratorsCscMinor)' != '' and '$(_MvvmAIOPrismSourceGeneratorsCscMinor)' &lt;= '0'">roslyn4.0</_MvvmAIOPrismSourceGeneratorsAnalyzerDir>
-        <_MvvmAIOPrismSourceGeneratorsAnalyzerDir Condition="'$(_MvvmAIOPrismSourceGeneratorsAnalyzerDir)' == '' and '$(_MvvmAIOPrismSourceGeneratorsCscMajor)' == '4' and '$(_MvvmAIOPrismSourceGeneratorsCscMinor)' != '' and '$(_MvvmAIOPrismSourceGeneratorsCscMinor)' &lt;= '3'">roslyn4.3</_MvvmAIOPrismSourceGeneratorsAnalyzerDir>
-        <_MvvmAIOPrismSourceGeneratorsAnalyzerDir Condition="'$(_MvvmAIOPrismSourceGeneratorsAnalyzerDir)' == '' and '$(_MvvmAIOPrismSourceGeneratorsCscMajor)' == '4'">roslyn4.12</_MvvmAIOPrismSourceGeneratorsAnalyzerDir>
-        <_MvvmAIOPrismSourceGeneratorsAnalyzerDir Condition="'$(_MvvmAIOPrismSourceGeneratorsAnalyzerDir)' == '' and '$(_MvvmAIOPrismSourceGeneratorsCscMajor)' != '' and '$(_MvvmAIOPrismSourceGeneratorsCscMajor)' &gt;= '5'">roslyn5.0</_MvvmAIOPrismSourceGeneratorsAnalyzerDir>
-        <_MvvmAIOPrismSourceGeneratorsAnalyzerDir Condition="'$(_MvvmAIOPrismSourceGeneratorsAnalyzerDir)' == ''">roslyn4.12</_MvvmAIOPrismSourceGeneratorsAnalyzerDir>
-      </PropertyGroup>
-    </When>
-  </Choose>
-
-  <ItemGroup Condition="'$(MvvmAIOPrismSourceGeneratorsImportAnalyzers)' == 'true' and '$(MvvmAIOPrismSourceGeneratorsAnalyzerAdded)' != 'true'">
-    <Analyzer Include="$(MSBuildThisFileDirectory)..\analyzers\dotnet\$(_MvvmAIOPrismSourceGeneratorsAnalyzerDir)\cs\Prism.SourceGenerators.dll" />
-  </ItemGroup>
-
-  <PropertyGroup Condition="'$(MvvmAIOPrismSourceGeneratorsImportAnalyzers)' == 'true'">
-    <MvvmAIOPrismSourceGeneratorsAnalyzerAdded>true</MvvmAIOPrismSourceGeneratorsAnalyzerAdded>
-  </PropertyGroup>
-
-  <!-- SourceGenerators package carries MvvmAIO.Prism.Core only. -->
-  <Target Name="_MvvmAIO_AddMvvmPrismCoreReference" BeforeTargets="ResolveAssemblyReferences">
-    <PropertyGroup>
-      <_MvvmAIO_FromRepo Condition="Exists('$(MSBuildThisFileDirectory)..\..\Prism.SourceGenerators.Core\Prism.SourceGenerators.Core.csproj')">true</_MvvmAIO_FromRepo>
-      <_MvvmAIO_PrismCoreLibRoot Condition="'$(_MvvmAIO_FromRepo)' == 'true'">$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\..\Prism.SourceGenerators.Core\bin\$(Configuration)\netstandard2.0'))</_MvvmAIO_PrismCoreLibRoot>
-      <_MvvmAIO_PrismCoreLibRoot Condition="'$(_MvvmAIO_FromRepo)' != 'true'">$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\lib\netstandard2.0'))</_MvvmAIO_PrismCoreLibRoot>
-    </PropertyGroup>
-
+  <!-- Preserve explicit references before the SDK joins simple names to NuGet assets. -->
+  <Target Name="_MvvmAIO_SelectPrismCore" BeforeTargets="ResolveLockFileReferences" DependsOnTargets="ResolvePackageAssets">
     <ItemGroup>
-      <_MvvmAIO_ExistingMvvm Include="@(ReferencePath)" Condition="'%(Filename)' == 'MvvmAIO.Prism.Core'" />
+      <_PrismManualCore Include="@(Reference)"
+          Condition="'%(Reference.NuGetPackageId)' == '' and ('%(Reference.Identity)' == 'MvvmAIO.Prism.Core' or '%(Reference.Filename)' == 'MvvmAIO.Prism.Core')" />
+      <_PrismLocalCore Include="@(ProjectReference)" Condition="'%(ProjectReference.Filename)' == 'Prism.SourceGenerators.Core'" />
     </ItemGroup>
+    <ItemGroup Condition="'@(_PrismManualCore)' != '' or '@(_PrismLocalCore)' != ''">
+      <ResolvedCompileFileDefinitions Remove="@(ResolvedCompileFileDefinitions)"
+          Condition="'%(ResolvedCompileFileDefinitions.NuGetPackageId)' == 'MvvmAIO.Prism.SourceGenerators' and '%(ResolvedCompileFileDefinitions.Filename)' == 'MvvmAIO.Prism.Core'" />
+      <RuntimeCopyLocalItems Remove="@(RuntimeCopyLocalItems)"
+          Condition="'%(RuntimeCopyLocalItems.NuGetPackageId)' == 'MvvmAIO.Prism.SourceGenerators' and '%(RuntimeCopyLocalItems.Filename)' == 'MvvmAIO.Prism.Core'" />
+    </ItemGroup>
+  </Target>
 
-    <PropertyGroup>
-      <_MvvmAIO_SkipAutoRefs Condition="'@(_MvvmAIO_ExistingMvvm)' != ''">true</_MvvmAIO_SkipAutoRefs>
-    </PropertyGroup>
-
-    <ItemGroup Condition="'$(_MvvmAIO_SkipAutoRefs)' != 'true' and Exists('$(_MvvmAIO_PrismCoreLibRoot)\MvvmAIO.Prism.Core.dll')">
-      <Reference Include="MvvmAIO.Prism.Core">
-        <HintPath>$(_MvvmAIO_PrismCoreLibRoot)\MvvmAIO.Prism.Core.dll</HintPath>
-        <Private>true</Private>
-      </Reference>
+  <!-- NuGet resolves lib/ and the SDK selects the compatible roslyn*/ analyzer.
+       Remove only this package's assets, never a local project's output. -->
+  <Target Name="_MvvmAIO_SelectPrismAssets" BeforeTargets="_HandlePackageFileConflicts;ResolveAssemblyReferences"
+          DependsOnTargets="ResolveLockFileReferences;ResolveLockFileAnalyzers">
+    <ItemGroup>
+      <_PrismDirectPackage Include="@(PackageReference)" Condition="'%(PackageReference.Identity)' == 'MvvmAIO.Prism.SourceGenerators'" />
+      <_PrismLocalGenerator Include="@(ProjectReference)"
+          Condition="'%(ProjectReference.OutputItemType)' == 'Analyzer' and $([System.String]::Copy('%(ProjectReference.Filename)').StartsWith('Prism.SourceGenerators.Roslyn'))" />
+      <Analyzer Remove="@(Analyzer)" Condition="'%(Analyzer.NuGetPackageId)' == 'MvvmAIO.Prism.SourceGenerators'
+                and ('$(MvvmAIOPrismSourceGeneratorsImportAnalyzers)' != 'true' or '@(_PrismLocalGenerator)' != '' or '@(_PrismDirectPackage)' == '')" />
     </ItemGroup>
   </Target>
 </Project>

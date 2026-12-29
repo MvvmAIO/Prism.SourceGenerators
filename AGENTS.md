@@ -26,7 +26,7 @@ dotnet test Prism.SourceGenerators.slnx
 ## Gotchas
 
 - CI enforces `TreatWarningsAsErrors=true` via Nuke; there is no separate `dotnet format` CI gate.
-- The `System.IO.Hashing` warning from `Prism.Bcl.Commands` NuGet targets is a known upstream nuisance and does not fail CI.
+- `Prism.Bcl.Commands` uses SDK-provided Source Link. An explicit `Microsoft.SourceLink.GitHub` package can pull an incompatible `System.IO.Hashing` target into the .NET 8 build.
 - Review Verify `*.received.*` snapshots carefully when generator output changes intentionally; never bulk-delete `.verified.*` files without inspection.
 
 ## Docs & Agent Config
