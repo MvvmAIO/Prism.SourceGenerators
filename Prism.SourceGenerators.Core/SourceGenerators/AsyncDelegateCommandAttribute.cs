@@ -1,4 +1,4 @@
-﻿namespace Prism.SourceGenerators;
+namespace Prism.SourceGenerators;
 
 /// <summary>
 /// An attribute that can be applied to an async method to generate an <c>AsyncDelegateCommand</c> property.
@@ -10,29 +10,31 @@ public sealed class AsyncDelegateCommandAttribute : global::System.Attribute
     /// <summary>
     /// Gets or sets the name of the generated command property.
     /// If not specified, the name is derived from the method name
-    /// (e.g., <c>Submit</c> becomes <c>SubmitCommand</c>).
+    /// by removing a trailing <c>Async</c> and appending <c>Command</c>.
     /// </summary>
     public string? CommandName { get; set; }
 
     /// <summary>
-    /// Gets or sets the name of the <c>CanExecute</c> method or property.
+    /// Gets or sets the name of the guard method or compatible Func field or property.
     /// </summary>
     public string? CanExecute { get; set; }
 
     /// <summary>
-    /// Gets or sets the timeout in microseconds for <c>AsyncDelegateCommand.CancelAfter(TimeSpan)</c>.
+    /// Gets or sets the timeout in microseconds. Fractions below 100 ns are truncated.
+    /// Use -1000 for an infinite timeout. Do not combine with <see cref="CancellationTokenSourceFactory"/>.
+    /// Only a delegate that cooperates with cancellation can stop its work early.
     /// </summary>
     public double CancelAfterMicroseconds { get; set; }
 
     /// <summary>
     /// Gets or sets the name of the error handler for <c>AsyncDelegateCommand.Catch</c>.
-    /// Can be a method (with Exception parameter), field, or property (Action&lt;Exception&gt;).
+    /// Use a synchronous void method accepting an exception or a compatible Action&lt;TException&gt; field or property.
     /// </summary>
     public string? Catch { get; set; }
 
     /// <summary>
     /// Gets or sets the name of the CancellationToken factory for
-    /// <c>AsyncDelegateCommand.CancellationTokenSourceFactory</c>.
+    /// <c>AsyncDelegateCommand.CancellationTokenSourceFactory</c>. Do not combine with <see cref="CancelAfterMicroseconds"/>.
     /// </summary>
     public string? CancellationTokenSourceFactory { get; set; }
 

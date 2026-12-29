@@ -1,38 +1,37 @@
 # Design Doc: DialogServiceCommand
 
-> **关联 ADR**：[ADR-004](../adr/ADR-004-prism8-prism9-api-resolution.md)
-
-## 概述
-
-`DialogServiceCommandGenerator` 生成 `ShowDialog` 命令与可选 `On{Name}DialogClosed` partial。
-
-## 实现概览
-
-- `DialogServiceCommandGenerator.cs`、`DialogServiceCommandSyntax.cs`
-- `ShowDialogCommandGenerationInfo` 模型
+> **关联 ADR** [ADR-004](../adr/ADR-004-prism8-prism9-api-resolution.md)
 
 ## API 与契约
 
-| 特性 | 说明 |
-|------|------|
-| `[ShowDialogCommand(Name = "...")]` | `IDialogService.ShowDialog` 与可选 `On{Name}DialogClosed` partial；命令名遵循共享 Command Naming（剥 `Async` 后追加 `Command`） |
+```csharp
+using Prism.Dialogs;
+using Prism.SourceGenerators;
 
-### 诊断
+public partial class Shell(IDialogService dialogs)
+{
+    [ShowDialogCommand(Name = "Confirm")]
+    private void OpenAsync() { }
+
+    partial void OnOpenAsyncDialogClosed(IDialogResult result) { }
+}
+```
+
+- 示例使用 Prism 9 和 C# 12。Prism 8 需引用平台包并改用 `Prism.Services.Dialogs`。
+- 命令名默认去掉方法名末尾的 `Async` 后追加 `Command`。`OpenCommand` 是同步 `DelegateCommand`，传入名称 `"Confirm"`、空参数和关闭回调。不会调用标记方法体。
+- 关闭回调为 `On{MethodName}DialogClosed`，保留 `Async`。`Name` 和 `CommandName` 均不改变回调名。展示调用和回调转发使用内联委托，不保留额外的辅助方法名称。两个同名重载不能同时标注。
+- `PrismServiceLookup` 从可访问的字段、带可见 getter 的属性或主构造函数参数解析服务。可通过 `DialogServiceMember` 指定。混合引用时按服务的实际类型选择 Prism 8 的实例方法或 Prism 9 的扩展方法及对应的 `IDialogResult`。
+
+## 诊断
 
 | ID | 说明 |
 |----|------|
-| PSG7101 | 缺少 `IDialogService` |
+| PSG1003 | 命令名称无效或命令、回调冲突 |
+| PSG7101 | 找不到指定的或可用的 `IDialogService` |
 | PSG7102 | 对话框 `Name` 必填 |
-
-### 不变量
-
-1. 生成 `DelegateCommand`，非 async 包装，除非 execute 方法本身异步。
-2. 探测 Prism 8 / 9 服务接口命名空间。
-
-### 不在范围内
-
-- 对话框 View 注册（`RegisterDialog` 在 View code-behind）。
+| PSG7106 | 缺少对话框 API |
 
 ## 参考
 
-- `DialogServiceCommandGeneratorTests.cs`
+- `DialogServiceCommandGeneratorTests.cs`、`UiRegressionTests.cs`
+- `tests/PrismContracts/verify.ps1` 用真实服务接口验证回调。视图注册见 [Register](Register.md)。

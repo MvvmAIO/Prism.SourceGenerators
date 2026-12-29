@@ -8,14 +8,14 @@ namespace Prism.SourceGenerators;
 [AttributeUsage(AttributeTargets.Method, Inherited = false)]
 public sealed class NavigateCommandAttribute : Attribute
 {
-    /// <summary>Region name passed to <c>RequestNavigate</c>.</summary>
-    public required string Region { get; init; }
+    /// <summary>Required region name passed to <c>RequestNavigate</c>.</summary>
+    public string Region { get; init; } = string.Empty;
 
-    /// <summary>Navigation target (view name) passed to <c>RequestNavigate</c>.</summary>
-    public required string Target { get; init; }
+    /// <summary>Required navigation target (view name) passed to <c>RequestNavigate</c>.</summary>
+    public string Target { get; init; } = string.Empty;
 
     /// <summary>
-    /// Optional generated command property name. Defaults to <c>{MethodName}Command</c>.
+    /// Optional generated command property name. By default, a trailing <c>Async</c> is removed before appending <c>Command</c>.
     /// </summary>
     public string? CommandName { get; set; }
 

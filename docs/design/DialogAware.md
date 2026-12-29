@@ -1,46 +1,30 @@
 # Design Doc: DialogAware
 
-> **关联 ADR**：[ADR-004](../adr/ADR-004-prism8-prism9-api-resolution.md)
-
-## 概述
-
-`DialogAwareGenerator` 生成 `IDialogAware` 实现；Prism 9 路径涉及 `DialogCloseListener`。
-
-## 实现概览
-
-- `DialogAwareGenerator.cs`、`DialogAwareMetadataExtractor.cs`
-- `ParameterBinding` — `[FromDialogParameter]` 提取与 `TryGetValue` 语句；Kind = Dialog
-
-## 已知局限
-
-- 尚无生成 `CloseDialog` 辅助（ROADMAP F2）。
+> **关联 ADR** [ADR-004](../adr/ADR-004-prism8-prism9-api-resolution.md)
 
 ## API 与契约
 
-| 特性 | 说明 |
-|------|------|
-| `[DialogAware]` | 生成 `IDialogAware` 成员与对话框生命周期 `*Core` partial |
-| `[FromDialogParameter(key)]` | 与 ObservableProperty 联用；在 `OnDialogOpened` 前绑定 |
+对 `partial class` 或 `partial record class` 使用 `[DialogAware]`，生成 `IDialogAware` 对应的生命周期成员。Prism 8 从平台包解析 `Prism.Services.Dialogs.IDialogAware`，`RequestClose` 是事件。已有或当前轮由 `[ObservableProperty]` 生成的 `Title` 必须是公开可读的 `string` 实例属性，满足要求时会被复用。仅基类存在私有标题时可在当前类生成公开标题。其余情况生成默认值为空字符串的 `Title`，有 `SetProperty` 时通过它更新。Prism 9 的 `Prism.Dialogs.IDialogAware` 没有 `Title`，改由视图或窗口负责标题，`RequestClose` 是 `DialogCloseListener` 属性。`OnDialogOpenedCore` 和 `OnDialogClosedCore` 是可选的 `partial void` 钩子。
 
-Prism 9 使用 `Prism.Dialogs` / `DialogCloseListener`；Prism 8 使用 `Prism.Services.Dialogs`。
+判断钩子默认返回 `true`。可以在目标类型上写 `private partial bool CanCloseDialogCore() => false;`，生成器只补声明。也可提供同签名的普通方法。
 
-### 诊断
+## 参数绑定
 
-| ID | 级别 |
+`[FromDialogParameter]` 与 `[ObservableProperty]` 配合使用。`OnDialogOpened` 在调用 `OnDialogOpenedCore` 之前，对 `IDialogParameters` 调用 `TryGetValue<T>`，命中时通过 `this.` 限定的属性 setter 写入值，未命中时保留当前值。
+
+未提供键时使用生成的属性名。命名参数 `Key` 优先于构造参数。显式空白键产生错误。静态成员、被隐藏的继承成员、不可访问的 setter 或仅允许 `init` 的属性会被跳过并发出警告。错误阻止该类型生成生命周期成员，警告只跳过对应绑定。
+
+## 诊断
+
+| ID | 说明 |
 |----|------|
-| PSG0008 | Error — 类非 partial |
-| PSG7103–7105 | `[FromDialogParameter]` 校验 |
-
-### 不变量
-
-1. `Title`、`RequestClose` 等由生成器提供可覆盖 partial。
-2. 参数特性在 partial property 模式不转发到实现 partial（0.8.1+）。
-3. Parameter Binding 的 **Blocking Diagnostic**（Error）抑制整个 Aware 表面；**Warning**（PSG7104）只省略该 binding，仍发出 `IDialogAware`。
-
-### 不在范围内
-
-- `CloseDialog` 辅助方法（ROADMAP F2 候选）。
+| PSG0008 | 类须为 partial |
+| PSG7103–PSG7105 | `[FromDialogParameter]` 目标、ObservableProperty 要求和空白键 |
+| PSG7106 | 缺少所需 Prism API |
+| PSG7107 | Prism 8 所需的公开字符串标题与当前类的成员冲突 |
+| PSG7011 | 绑定属性不可写或被隐藏 |
 
 ## 参考
 
-- Samples `ConfirmDialogViewModel`
+- `NavigationDialogGeneratorTests.cs`、`UiRegressionTests.cs`
+- `tests/PrismContracts/verify.ps1` 验证生命周期返回值、继承成员、特殊键与实际读回值。

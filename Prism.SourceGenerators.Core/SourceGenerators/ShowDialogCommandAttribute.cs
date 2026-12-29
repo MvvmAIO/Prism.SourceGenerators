@@ -8,11 +8,11 @@ namespace Prism.SourceGenerators;
 [AttributeUsage(AttributeTargets.Method, Inherited = false)]
 public sealed class ShowDialogCommandAttribute : Attribute
 {
-    /// <summary>Dialog name registered with <c>RegisterDialog</c>.</summary>
-    public required string Name { get; init; }
+    /// <summary>Required dialog name registered with <c>RegisterDialog</c>.</summary>
+    public string Name { get; init; } = string.Empty;
 
     /// <summary>
-    /// Optional generated command property name. Defaults to <c>{MethodName}Command</c>.
+    /// Optional generated command property name. By default, a trailing <c>Async</c> is removed before appending <c>Command</c>.
     /// </summary>
     public string? CommandName { get; set; }
 

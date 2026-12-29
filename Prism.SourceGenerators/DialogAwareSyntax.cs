@@ -22,9 +22,8 @@ internal static class DialogAwareSyntax
 
         if (info.GeneratesTitle)
         {
-            string titleInitializer = string.IsNullOrEmpty(info.InitialTitle)
-                ? string.Empty
-                : $" = {SymbolDisplay.FormatLiteral(info.InitialTitle, quote: true)}";
+            string titleSetter = info.UseSetProperty ? "SetProperty(ref _dialogTitle, value, () => { })" : "_dialogTitle = value";
+            string titleInitializer = $" = {SymbolDisplay.FormatLiteral(info.InitialTitle, quote: true)}";
 
             members.Add(
                 ParseMemberDeclaration(
@@ -36,11 +35,11 @@ internal static class DialogAwareSyntax
 
             members.Add(
                 ParseMemberDeclaration(
-                        """
-                        public string Title
+                        $$"""
+                        public {{(info.HidesTitle ? "new " : "")}}string Title
                         {
                             get => _dialogTitle;
-                            set => SetProperty(ref _dialogTitle, value);
+                            set => {{titleSetter}};
                         }
                         """,
                         options: options)
@@ -62,7 +61,7 @@ internal static class DialogAwareSyntax
             members.Add(
                 ParseMemberDeclaration(
                         $$"""
-                        public event global::System.Action<{{dialogResult}}>? RequestClose;
+                        public event global::System.Action<{{dialogResult}}>{{(info.Hierarchy.SupportsCSharp8 ? "?" : "")}} RequestClose;
                         """,
                         options: options)
                     ?? throw new InvalidOperationException("Failed to parse RequestClose."));
@@ -98,19 +97,10 @@ internal static class DialogAwareSyntax
             ParseMemberDeclaration(onDialogOpened, options: options)
                 ?? throw new InvalidOperationException("Failed to parse OnDialogOpened."));
 
-        members.Add(
-            ParseMemberDeclaration(
-                    "private partial bool CanCloseDialogCore();",
-                    options: options)
-                ?? throw new InvalidOperationException("Failed to parse CanCloseDialogCore declaration."));
-
-        members.Add(
-            ParseMemberDeclaration(
-                    """
-                    private partial bool CanCloseDialogCore() => true;
-                    """,
-                    options: options)
-                ?? throw new InvalidOperationException("Failed to parse CanCloseDialogCore."));
+        if (NavigationAwareSyntax.CreateDecision(info.Decision, "CanCloseDialogCore()", options) is { } decision)
+        {
+            members.Add(decision);
+        }
 
         members.Add(
             ParseMemberDeclaration(

@@ -1,43 +1,29 @@
 # Design Doc: NavigationAware
 
-> **关联 ADR**：[ADR-004](../adr/ADR-004-prism8-prism9-api-resolution.md)
-
-## 概述
-
-`NavigationAwareGenerator` + `NavigationAwareSyntax` / `NavigationAwareMetadataExtractor` 生成区域导航生命周期；参数绑定与 `ObservablePropertyGenerator` 协作。
-
-## 实现概览
-
-- `NavigationAwareGenerator.cs` — 接口成员与 `*Core` partial
-- `ParameterBinding` — `[FromNavigationParameter]` 提取与 `TryGetValue` 语句；Kind = Navigation
-- `PrismRegionsModel` / 程序集探测 — 选用 `INavigationAware` 命名空间
+> **关联 ADR** [ADR-004](../adr/ADR-004-prism8-prism9-api-resolution.md)
 
 ## API 与契约
 
-| 特性 | 说明 |
-|------|------|
-| `[NavigationAware]` | 类级；生成 `INavigationAware` 成员与 `*Core` partial 钩子 |
-| `[FromNavigationParameter(key)]` | field / partial property 与 `[ObservableProperty]` 联用；在 `OnNavigatedTo` 前绑定 |
+对 `partial class` 或 `partial record class` 使用 `[NavigationAware]`，生成 `INavigationAware` 对应的生命周期成员。Prism 8 从平台包解析 `Prism.Regions.INavigationAware`。Prism 9 使用 `Prism.Navigation.Regions` 中的 `INavigationAware`，仅引用 Core 9 时实现 `IRegionAware`。`OnNavigatedToCore` 和 `OnNavigatedFromCore` 是可选的 `partial void` 钩子。
 
-生成 `OnNavigatedTo`、`OnNavigatedFrom`、`IsNavigationTarget` 及对应 `*Core` partial；参数通过 `TryGetValue<T>` 写入属性 setter。
+判断钩子默认返回 `true`。可以在目标类型上写 `private partial bool IsNavigationTargetCore(NavigationContext navigationContext) => false;`，生成器只补声明。也可提供同签名的普通方法。
 
-### 诊断
+## 参数绑定
 
-| ID | 级别 |
+`[FromNavigationParameter]` 与 `[ObservableProperty]` 配合使用。`OnNavigatedTo` 在调用 `OnNavigatedToCore` 之前，对 `NavigationContext.Parameters` 调用 `TryGetValue<T>`，命中时通过 `this.` 限定的属性 setter 写入值，未命中时保留当前值。
+
+未提供键时使用生成的属性名。命名参数 `Key` 优先于构造参数。显式空白键产生错误。静态成员、被隐藏的继承成员、不可访问的 setter 或仅允许 `init` 的属性会被跳过并发出警告。错误阻止该类型生成生命周期成员，警告只跳过对应绑定。
+
+## 诊断
+
+| ID | 说明 |
 |----|------|
-| PSG0007 | Error — 类非 partial |
-| PSG7006–PSG7008 | `[FromNavigationParameter]` 目标 / ObservableProperty / 空 key |
-
-### 不变量
-
-1. 接口命名空间由引用程序集探测：Prism 8 为 `Prism.Regions`，Prism 9 为 `Prism.Navigation.Regions`。
-2. 参数绑定在 `OnNavigatedToCore` **之前**执行。
-3. Parameter Binding 的 **Blocking Diagnostic**（Error）抑制整个 Aware 表面；**Warning**（PSG7007）只省略该 binding，仍发出 `INavigationAware`。
-
-### 不在范围内
-
-- 视图注册（`RegisterForNavigation` 在 View code-behind）。
+| PSG0007 | 类须为 partial |
+| PSG7006–PSG7008 | `[FromNavigationParameter]` 目标、ObservableProperty 要求和空白键 |
+| PSG7009 | 缺少所需 Prism API |
+| PSG7011 | 绑定属性不可写或被隐藏 |
 
 ## 参考
 
-- `RegionNavigationGeneratorTests.cs`、`NavigationDialogGeneratorTests.cs`
+- `NavigationDialogGeneratorTests.cs`、`UiRegressionTests.cs`
+- `tests/PrismContracts/verify.ps1` 验证生命周期返回值、继承成员、特殊键与实际读回值。

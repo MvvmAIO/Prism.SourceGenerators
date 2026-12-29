@@ -14,7 +14,7 @@ internal sealed record CommandGenerationInfo(
     bool IsAsync,
     string? CanExecute,
     bool HasAsyncDelegateCommand,
-    double? CancelAfterMicroseconds,
+    long? CancelAfterTicks,
     string? Catch,
     string? CatchType,
     string? CancellationTokenSourceFactory,
@@ -22,4 +22,6 @@ internal sealed record CommandGenerationInfo(
     EquatableArray<string> ObservesProperties,
     bool UseFieldKeyword,
     bool WrapAsyncExecuteWithAsTask,
-    bool WrapAsyncExecuteWithAwaitLambda) : IEquatable<CommandGenerationInfo>;
+    bool WrapAsyncExecuteWithAwaitLambda,
+    bool IsOverloaded,
+    bool TakesCancellationToken) : IEquatable<CommandGenerationInfo>;
