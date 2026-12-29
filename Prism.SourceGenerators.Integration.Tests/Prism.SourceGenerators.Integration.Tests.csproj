@@ -18,7 +18,8 @@
       <PrivateAssets>all</PrivateAssets>
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
     </PackageReference>
-    <PackageReference Include="xunit.v3" Version="4.0.4" />
+    <!-- Keep the VSTest runner and TRX logger used by the .NET 10 build. -->
+    <PackageReference Include="xunit.v3.mtp-off" Version="4.0.4" />
   </ItemGroup>
 
   <ItemGroup>
