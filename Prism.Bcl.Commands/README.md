@@ -18,7 +18,7 @@ Without this package on Prism 8, the analyzer reports **PSG3002** — `AsyncDele
 ## Installation
 
 ```xml
-<PackageReference Include="MvvmAIO.Prism.Bcl.Commands" Version="0.7.0" />
+<PackageReference Include="MvvmAIO.Prism.Bcl.Commands" Version="0.8.2" />
 ```
 
 Or:
@@ -42,32 +42,48 @@ dotnet add package MvvmAIO.Prism.Bcl.Commands
 Both `AsyncDelegateCommand` and `AsyncDelegateCommand<T>` support Prism 9–style fluent chaining:
 
 ```csharp
-[AsyncDelegateCommand(
-    CanExecute = nameof(CanSave),
-    EnableParallelExecution = true,
-    Catch = nameof(HandleError))]
-private async Task SaveAsync(CancellationToken ct)
-{
-    await _repository.SaveAsync(ct);
-}
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using Prism.SourceGenerators;
 
-private bool CanSave() => IsValid;
-private void HandleError(Exception ex) => Logger.Error(ex);
+public partial class EditorViewModel
+{
+    public string LastError { get; private set; } = string.Empty;
+
+    [AsyncDelegateCommand(
+        CanExecute = nameof(CanSave),
+        CancelAfterMicroseconds = 2_000_000,
+        Catch = nameof(HandleError))]
+    private Task SaveAsync(CancellationToken ct) => Task.Delay(100, ct);
+
+    private bool CanSave() => LastError.Length == 0;
+    private void HandleError(InvalidOperationException ex) => LastError = ex.Message;
+}
 ```
 
 Available fluent methods:
 - `.EnableParallelExecution()` — allow concurrent executions
-- `.CancelAfter(TimeSpan)` — auto-cancel after timeout
+- `.CancelAfter(TimeSpan)` — request cooperative cancellation after a timeout
 - `.CancellationTokenSourceFactory(Func<CancellationToken>)` — custom token source
 - `.Catch(Action<Exception>)` / `.Catch<TException>(Action<TException>)` — error handling
 - `.ObservesProperty(() => Property)` — re-evaluate `CanExecute` on property change
 - `.ObservesCanExecute(() => BoolProperty)` — bind `CanExecute` to a boolean property
 
+## Execution and cancellation (unreleased)
+
+By default only one execution can run at a time. A rejected call does not create a token, invoke the delegate, or release the active call. With parallel execution enabled, `IsExecuting` stays true until the last operation finishes.
+
+- Pass a `CancellationToken` to the method and forward it to cancellable operations. A tokenless delegate runs to completion. Cancellation never releases the busy state while the underlying task is still running.
+- The generator accepts either `CancelAfterMicroseconds` or `CancellationTokenSourceFactory` per attribute (**PSG1004**). With hand-written Prism 8 commands, combining `.CancelAfter(...)` and `.CancellationTokenSourceFactory(...)` links the two cancellation requests. An explicit execution token replaces the factory token. The command disposes its own timer and linked source when the work ends. Callers own their cancellation sources.
+- Await `IAsyncCommand.ExecuteAsync` to observe unhandled exceptions and cancellation. For `ICommand.Execute`, cooperative cancellation from the active token is handled locally. Other unhandled exceptions are posted to the calling synchronization context.
+- A registered `Catch` handler runs inside the execution task. If it throws, the task faults with the handler exception. `MulticastExceptionHandler.HandleAsync` waits for each callback returning a `Task`, `ValueTask`, or `ValueTask<T>` in registration order and stops at the first failure.
+
 ## Compatibility
 
 | | Supported |
 |---|-----------|
-| Target frameworks | .NET Standard 2.0, .NET 6.0+ |
+| Target frameworks | .NET Standard 2.0 and 2.1, .NET 8.0 and 10.0 |
 | Prism.Core | 8.1.97 |
 | Dependencies | `Prism.Core` 8.1.97, `System.Threading.Tasks.Extensions` 4.6.3 (netstandard2.0 only) |
 
@@ -76,9 +92,9 @@ Available fluent methods:
 ```xml
 <ItemGroup>
     <!-- Source generators + attributes -->
-    <PackageReference Include="MvvmAIO.Prism.SourceGenerators" Version="0.7.0" />
+    <PackageReference Include="MvvmAIO.Prism.SourceGenerators" Version="0.8.2" />
     <!-- Async command types for Prism 8 -->
-    <PackageReference Include="MvvmAIO.Prism.Bcl.Commands" Version="0.7.0" />
+    <PackageReference Include="MvvmAIO.Prism.Bcl.Commands" Version="0.8.2" />
     <!-- Prism framework -->
     <PackageReference Include="Prism.Core" Version="8.1.97" />
 </ItemGroup>
@@ -87,7 +103,7 @@ Available fluent methods:
 ## Resources
 
 - 📖 [Full documentation (GitHub)](https://github.com/MvvmAIO/Prism.SourceGenerators)
-- 📖 [Web docs (Blazor)](https://mvvmaio.github.io/Prism.SourceGenerators.Docs/)
+- 📖 [Web docs (VitePress)](https://mvvmaio.github.io/Prism.SourceGenerators.Docs/)
 - 🧪 [Samples (Avalonia)](https://github.com/MvvmAIO/Prism.SourceGenerators.Samples)
 - 📋 [Changelog](https://github.com/MvvmAIO/Prism.SourceGenerators/blob/master/CHANGELOG.md)
 - 🐛 [Issues](https://github.com/MvvmAIO/Prism.SourceGenerators/issues)

@@ -1,9 +1,7 @@
-﻿using System;
+using System;
 using System.Linq.Expressions;
 using System.Threading;
 using System.Threading.Tasks;
-
-using Prism.Common;
 
 namespace Prism.Commands;
 
@@ -12,12 +10,8 @@ namespace Prism.Commands;
 /// </summary>
 public class AsyncDelegateCommand : DelegateCommandBase, IAsyncCommand
 {
-    private bool _enableParallelExecution;
-    private bool _isExecuting;
-    private readonly Func<CancellationToken, Task> _executeMethod;
+    private readonly CommandExecution<object?> _execution;
     private Func<bool> _canExecuteMethod;
-    private Func<CancellationToken> _getCancellationToken = () => CancellationToken.None;
-    private readonly MulticastExceptionHandler _exceptionHandler = new MulticastExceptionHandler();
 
     private const string DelegateNullMessage = "Delegate commands cannot contain null method references.";
 
@@ -25,11 +19,7 @@ public class AsyncDelegateCommand : DelegateCommandBase, IAsyncCommand
     /// Creates a command that invokes <paramref name="executeMethod"/>.
     /// </summary>
     public AsyncDelegateCommand(Func<Task> executeMethod)
-#if NET6_0_OR_GREATER
-        : this(c => executeMethod().WaitAsync(c), () => true)
-#else
-        : this(c => executeMethod(), () => true)
-#endif
+        : this(executeMethod, () => true)
     {
     }
 
@@ -45,12 +35,10 @@ public class AsyncDelegateCommand : DelegateCommandBase, IAsyncCommand
     /// Creates a command with execute and can-execute delegates.
     /// </summary>
     public AsyncDelegateCommand(Func<Task> executeMethod, Func<bool> canExecuteMethod)
-#if NET6_0_OR_GREATER
-        : this(c => executeMethod().WaitAsync(c), canExecuteMethod)
-#else
         : this(c => executeMethod(), canExecuteMethod)
-#endif
     {
+        if (executeMethod is null)
+            throw new ArgumentNullException(nameof(executeMethod), DelegateNullMessage);
     }
 
     /// <summary>
@@ -61,51 +49,20 @@ public class AsyncDelegateCommand : DelegateCommandBase, IAsyncCommand
         if (executeMethod is null || canExecuteMethod is null)
             throw new ArgumentNullException(nameof(executeMethod), DelegateNullMessage);
 
-        _executeMethod = executeMethod;
+        _execution = new((_, token) => executeMethod(token), OnCanExecuteChanged);
         _canExecuteMethod = canExecuteMethod;
     }
 
     /// <summary>
     /// Gets whether an execution is in progress.
     /// </summary>
-    public bool IsExecuting
-    {
-        get => _isExecuting;
-        private set
-        {
-            if (_isExecuting == value)
-                return;
-            _isExecuting = value;
-            OnCanExecuteChanged();
-        }
-    }
+    public bool IsExecuting => _execution.IsExecuting;
 
     /// <summary>
     /// Executes the command.
     /// </summary>
-    public async Task Execute(CancellationToken? cancellationToken = null)
-    {
-        CancellationToken token = cancellationToken ?? _getCancellationToken();
-        try
-        {
-            if (!_enableParallelExecution && IsExecuting)
-                return;
-
-            IsExecuting = true;
-            await _executeMethod(token).ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            if (!_exceptionHandler.CanHandle(ex))
-                throw;
-
-            _exceptionHandler.Handle(ex, null);
-        }
-        finally
-        {
-            IsExecuting = false;
-        }
-    }
+    public Task Execute(CancellationToken? cancellationToken = null) =>
+        _execution.Run(null, cancellationToken);
 
     /// <summary>
     /// Determines if the command can be executed.
@@ -114,28 +71,25 @@ public class AsyncDelegateCommand : DelegateCommandBase, IAsyncCommand
     {
         try
         {
-            if (!_enableParallelExecution && IsExecuting)
+            if (!_execution.Parallel && IsExecuting)
                 return false;
 
             return _canExecuteMethod?.Invoke() ?? true;
         }
         catch (Exception ex)
         {
-            if (!_exceptionHandler.CanHandle(ex))
+            if (!_execution.Errors.CanHandle(ex))
                 throw;
 
-            _exceptionHandler.Handle(ex, null);
+            _execution.Errors.HandleAsync(ex).GetAwaiter().GetResult();
 
             return false;
         }
     }
 
     /// <inheritdoc/>
-    protected override async void Execute(object? parameter)
-    {
-        CancellationToken cancellationToken = _getCancellationToken();
-        await Execute(cancellationToken).ConfigureAwait(false);
-    }
+    protected override async void Execute(object? parameter) =>
+        await _execution.Run(null, null, fromICommand: true).ConfigureAwait(false);
 
     /// <inheritdoc/>
     protected override bool CanExecute(object? parameter) => CanExecute();
@@ -145,22 +99,26 @@ public class AsyncDelegateCommand : DelegateCommandBase, IAsyncCommand
     /// </summary>
     public AsyncDelegateCommand EnableParallelExecution()
     {
-        _enableParallelExecution = true;
+        _execution.Parallel = true;
         return this;
     }
 
     /// <summary>
-    /// Uses a timed cancellation token when the command runs.
+    /// Requests cancellation after the timeout, linked to a supplied or factory token.
+    /// The command waits for its delegate to finish even when it ignores cancellation.
     /// </summary>
-    public AsyncDelegateCommand CancelAfter(TimeSpan timeout) =>
-        CancellationTokenSourceFactory(() => new CancellationTokenSource(timeout).Token);
+    public AsyncDelegateCommand CancelAfter(TimeSpan timeout)
+    {
+        _execution.Timeout = timeout;
+        return this;
+    }
 
     /// <summary>
     /// Sets the factory used to obtain the cancellation token when the command runs.
     /// </summary>
     public AsyncDelegateCommand CancellationTokenSourceFactory(Func<CancellationToken> factory)
     {
-        _getCancellationToken = factory;
+        _execution.TokenFactory = factory ?? throw new ArgumentNullException(nameof(factory));
         return this;
     }
 
@@ -189,7 +147,7 @@ public class AsyncDelegateCommand : DelegateCommandBase, IAsyncCommand
     public AsyncDelegateCommand Catch<TException>(Action<TException> @catch)
         where TException : Exception
     {
-        _exceptionHandler.Register<TException>(@catch);
+        _execution.Errors.Register<TException>(@catch);
         return this;
     }
 
@@ -198,12 +156,12 @@ public class AsyncDelegateCommand : DelegateCommandBase, IAsyncCommand
     /// </summary>
     public AsyncDelegateCommand Catch(Action<Exception> @catch)
     {
-        _exceptionHandler.Register<Exception>(@catch);
+        _execution.Errors.Register<Exception>(@catch);
         return this;
     }
 
     Task IAsyncCommand.ExecuteAsync(object? parameter) =>
-        Execute(_getCancellationToken());
+        Execute();
 
     Task IAsyncCommand.ExecuteAsync(object? parameter, CancellationToken cancellationToken) =>
         Execute(cancellationToken);

@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <BclAsset Condition="'$(BclAsset)' == ''">net8.0</BclAsset>
+    <TargetFramework Condition="'$(BclAsset)' == 'net10.0'">net10.0</TargetFramework>
+    <OutputPath>bin/$(Configuration)/$(BclAsset)</OutputPath>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Prism.Core" Version="8.1.97" />
+    <Reference Include="MvvmAIO.Prism.Bcl.Commands">
+      <HintPath>../../Prism.Bcl.Commands/bin/$(Configuration)/$(BclAsset)/MvvmAIO.Prism.Bcl.Commands.dll</HintPath>
+    </Reference>
+  </ItemGroup>
+</Project>
