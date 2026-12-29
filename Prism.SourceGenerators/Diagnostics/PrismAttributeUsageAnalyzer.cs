@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Collections.Concurrent;
 using System.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -26,24 +27,43 @@ public sealed class PrismAttributeUsageAnalyzer : DiagnosticAnalyzer
             DiagnosticDescriptors.NonPartialClassWithBindableBase,
             DiagnosticDescriptors.NonPartialClassWithBindableValidator,
             DiagnosticDescriptors.NonPartialClassWithNavigationAware,
-            DiagnosticDescriptors.NonPartialClassWithDialogAware);
+            DiagnosticDescriptors.NonPartialClassWithDialogAware,
+            DiagnosticDescriptors.NonPartialContainingType);
 
     public override void Initialize(AnalysisContext context)
     {
         context.ConfigureGeneratedCodeAnalysis(GeneratedCodeAnalysisFlags.None);
         context.EnableConcurrentExecution();
 
-        context.RegisterSymbolAction(AnalyzeNamedType, SymbolKind.NamedType);
+        context.RegisterCompilationStartAction(start =>
+        {
+            var reported = new ConcurrentDictionary<Location, byte>();
+            start.RegisterSymbolAction(symbol => AnalyzeNamedType(symbol, reported), SymbolKind.NamedType);
+        });
         context.RegisterSymbolAction(AnalyzeProperty, SymbolKind.Property);
     }
 
-    private static void AnalyzeNamedType(SymbolAnalysisContext context)
+    private static void AnalyzeNamedType(SymbolAnalysisContext context, ConcurrentDictionary<Location, byte> reported)
     {
         if (context.Symbol is not INamedTypeSymbol type || type.TypeKind != TypeKind.Class)
             return;
 
-        bool isPartial = IsPartialType(type);
-        if (isPartial)
+        if (type.ContainingType != null && IsGenerationTarget(type))
+        {
+            for (var outer = type.ContainingType; outer != null; outer = outer.ContainingType)
+            {
+                foreach (var reference in outer.DeclaringSyntaxReferences)
+                {
+                    if (reference.GetSyntax(context.CancellationToken) is TypeDeclarationSyntax declaration &&
+                        !declaration.Modifiers.Any(SyntaxKind.PartialKeyword) &&
+                        reported.TryAdd(declaration.Identifier.GetLocation(), 0))
+                        context.ReportDiagnostic(Diagnostic.Create(DiagnosticDescriptors.NonPartialContainingType,
+                            declaration.Identifier.GetLocation(), outer.Name));
+                }
+            }
+        }
+
+        if (IsPartialType(type))
             return;
 
         if (HasAttribute(type, BindableBaseAttributeName))
@@ -96,6 +116,13 @@ public sealed class PrismAttributeUsageAnalyzer : DiagnosticAnalyzer
                 type.Name));
         }
     }
+
+    private static bool IsGenerationTarget(INamedTypeSymbol type) =>
+        type.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() is
+            BindableBaseAttributeName or BindableValidatorAttributeName or NavigationAwareAttributeName or DialogAwareAttributeName)
+        || type.GetMembers().Any(m => m.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() is
+            ObservablePropertyAttributeName or DelegateCommandAttributeName or AsyncDelegateCommandAttributeName
+            or "Prism.SourceGenerators.NavigateCommandAttribute" or "Prism.SourceGenerators.ShowDialogCommandAttribute"));
 
     private static void AnalyzeProperty(SymbolAnalysisContext context)
     {

@@ -14,11 +14,13 @@ using Microsoft.CodeAnalysis.CodeFixes;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Formatting;
+using Prism.SourceGenerators.Diagnostics;
+using Prism.SourceGenerators.Extensions;
 
 namespace Prism.SourceGenerators.CodeFixes;
 
 /// <summary>
-/// Provides a code fix for PSG0001..PSG0005: insert the <c>partial</c> modifier on the offending type
+/// Provides a code fix for PSG0001–PSG0005 and PSG0007–PSG0009. insert the <c>partial</c> modifier on the offending type
 /// or property declaration.
 /// </summary>
 [ExportCodeFixProvider(LanguageNames.CSharp, Name = nameof(MakePartialCodeFixProvider))]
@@ -34,7 +36,7 @@ public sealed class MakePartialCodeFixProvider : CodeFixProvider
     private const string PSG0008 = "PSG0008";
 
     public override ImmutableArray<string> FixableDiagnosticIds { get; } =
-        ImmutableArray.Create(PSG0001, PSG0002, PSG0003, PSG0004, PSG0005, PSG0007, PSG0008);
+        ImmutableArray.Create(PSG0001, PSG0002, PSG0003, PSG0004, PSG0005, PSG0007, PSG0008, "PSG0009");
 
     public override FixAllProvider? GetFixAllProvider() => WellKnownFixAllProviders.BatchFixer;
 
@@ -61,6 +63,7 @@ public sealed class MakePartialCodeFixProvider : CodeFixProvider
                 case PSG0004:
                 case PSG0005:
                 case PSG0007:
+                case "PSG0009":
                 case PSG0008:
                 {
                     TypeDeclarationSyntax? type = FindEnclosingTypeDeclaration(node);
@@ -73,7 +76,7 @@ public sealed class MakePartialCodeFixProvider : CodeFixProvider
                         CodeAction.Create(
                             title: $"Add 'partial' modifier to '{type.Identifier.Text}'",
                             createChangedDocument: ct => AddPartialToTypeAsync(context.Document, type, ct),
-                            equivalenceKey: $"AddPartial:Type:{diagnostic.Id}"),
+                            equivalenceKey: "AddPartial:Type"),
                         diagnostic);
                     break;
                 }
@@ -81,7 +84,16 @@ public sealed class MakePartialCodeFixProvider : CodeFixProvider
                 case PSG0003:
                 {
                     PropertyDeclarationSyntax? property = FindEnclosingPropertyDeclaration(node);
-                    if (property is null || HasPartialModifier(property.Modifiers))
+                    if (property is null || HasPartialModifier(property.Modifiers) ||
+                        property.Modifiers.Any(m => m.IsKind(SyntaxKind.StaticKeyword) ||
+                            m.IsKind(SyntaxKind.AbstractKeyword) || m.IsKind(SyntaxKind.ExternKeyword)) ||
+                        property.ExplicitInterfaceSpecifier != null ||
+                        property.AccessorList is not { } accessors || accessors.Accessors.Count != 2 ||
+                        !accessors.Accessors.Any(a => a.IsKind(SyntaxKind.GetAccessorDeclaration)) ||
+                        accessors.Accessors.Any(a => a.Body != null || a.ExpressionBody != null) ||
+                        (await context.Document.Project.GetCompilationAsync(context.CancellationToken).ConfigureAwait(false)) is not { } compilation ||
+                        !UsePartialPropertyForObservablePropertyAnalyzer.SupportsPartialPropertyObservableProperty(compilation) ||
+                        (property.Initializer != null && !compilation.SupportsFieldKeyword()))
                     {
                         continue;
                     }
@@ -136,8 +148,15 @@ public sealed class MakePartialCodeFixProvider : CodeFixProvider
             return document;
         }
 
-        TypeDeclarationSyntax updated = type.WithModifiers(InsertPartialModifier(type.Modifiers, type.Keyword));
-        SyntaxNode newRoot = root.ReplaceNode(type, updated.WithAdditionalAnnotations(Formatter.Annotation));
+        var types = type.AncestorsAndSelf().OfType<TypeDeclarationSyntax>()
+            .Where(t => !HasPartialModifier(t.Modifiers));
+        SyntaxNode newRoot = root.ReplaceNodes(types, static (_, current) =>
+        {
+            var modifiers = InsertPartialModifier(current.Modifiers, current.Keyword);
+            if (current.Modifiers.Count == 0)
+                current = current.WithKeyword(current.Keyword.WithLeadingTrivia(default(SyntaxTriviaList)));
+            return current.WithModifiers(modifiers).WithAdditionalAnnotations(Formatter.Annotation);
+        });
         return document.WithSyntaxRoot(newRoot);
     }
 

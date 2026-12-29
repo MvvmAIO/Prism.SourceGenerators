@@ -85,7 +85,7 @@ internal static class DiagnosticDescriptors
         category: Category,
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
-        description: "[BindableValidator] generates class partials that inherit BindableValidator or implement INotifyDataErrorInfo; it cannot be applied to structs, records, or interfaces.",
+        description: "[BindableValidator] generates class partials that inherit BindableValidator or implement INotifyDataErrorInfo; it cannot be applied to structs or interfaces.",
         helpLinkUri: HelpLink);
 
     /// <summary>
@@ -147,11 +147,11 @@ internal static class DiagnosticDescriptors
     public static readonly DiagnosticDescriptor CatchHandlerInvalidSignature = new(
         id: "PSG2002",
         title: "Catch handler has incompatible signature",
-        messageFormat: "The Catch handler '{0}' on '{1}' must accept Exception (or derived) to be used safely",
+        messageFormat: "The Catch handler '{0}' on '{1}' must be a synchronous void method or Action accepting Exception or a derived type",
         category: Category,
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "Catch handlers should be methods with one Exception-compatible parameter, or Action<Exception> members.",
+        description: "Use a synchronous void method with one Exception-compatible parameter, or a compatible Action member.",
         helpLinkUri: HelpLink);
 
     public static readonly DiagnosticDescriptor CanExecuteMemberNotFound = new(
@@ -235,11 +235,11 @@ internal static class DiagnosticDescriptors
     // --- Validation diagnostics ---
 
     /// <summary>
-    /// PSG5001: [NotifyDataErrorInfo] requires the containing type to inherit from BindableValidator.
+    /// PSG5001: [NotifyDataErrorInfo] requires a validation base or [BindableValidator].
     /// </summary>
     public static readonly DiagnosticDescriptor NotifyDataErrorInfoOnNonValidator = new(
         id: "PSG5001",
-        title: "[NotifyDataErrorInfo] requires BindableValidator base type",
+        title: "[NotifyDataErrorInfo] requires validation support",
         messageFormat: "The type '{0}' uses [NotifyDataErrorInfo] but does not inherit from BindableValidator or use [BindableValidator]; validation calls will not be emitted",
         category: Category,
         defaultSeverity: DiagnosticSeverity.Warning,
@@ -257,7 +257,16 @@ internal static class DiagnosticDescriptors
         category: Category,
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
-        description: "Partial properties with the field keyword provide a cleaner API than backing fields. Apply the code fix when LangVersion is 13.0 or higher.",
+        description: "Partial properties require C# 13. Initializers also require support for the field keyword.",
+        helpLinkUri: HelpLink);
+
+    public static readonly DiagnosticDescriptor NonPartialContainingType = new(
+        id: "PSG0009",
+        title: "Containing type must be partial",
+        messageFormat: "Declare containing type '{0}' as partial so the nested type can be generated",
+        category: Category,
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
         helpLinkUri: HelpLink);
 
     // --- Region navigation diagnostics ---
@@ -275,7 +284,7 @@ internal static class DiagnosticDescriptors
     public static readonly DiagnosticDescriptor NavigateCommandRegionRequired = new(
         id: "PSG7002",
         title: "Region is required for [NavigateCommand]",
-        messageFormat: "The method '{0}' has [NavigateCommand] but Region is missing or empty",
+        messageFormat: "The member '{0}' needs a non-empty navigation Region",
         category: Category,
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,

@@ -1,4 +1,10 @@
+using System.Collections.Generic;
 using System.Collections.Immutable;
+using Microsoft.CodeAnalysis.FindSymbols;
+using Prism.SourceGenerators.Diagnostics;
+using Prism.SourceGenerators.Extensions;
+using Prism.SourceGenerators.Helpers;
+using static Microsoft.CodeAnalysis.CSharp.SyntaxFactory;
 using System.Composition;
 using System.Linq;
 using System.Threading;
@@ -23,92 +29,196 @@ public sealed class UsePartialPropertyForObservablePropertyCodeFixProvider : Cod
 
     public override ImmutableArray<string> FixableDiagnosticIds { get; } = ImmutableArray.Create(DiagnosticId);
 
-    public override FixAllProvider? GetFixAllProvider() => WellKnownFixAllProviders.BatchFixer;
+    private const string Key = "ConvertToPartialProperty";
+
+    public override FixAllProvider GetFixAllProvider() => new ConvertAll();
 
     public override async Task RegisterCodeFixesAsync(CodeFixContext context)
     {
-        SyntaxNode? root = await context.Document.GetSyntaxRootAsync(context.CancellationToken).ConfigureAwait(false);
-        if (root is null)
+        foreach (var diagnostic in context.Diagnostics)
         {
-            return;
-        }
+            var plan = await PlanAsync(context.Document, diagnostic, context.CancellationToken).ConfigureAwait(false);
+            if (plan == null) continue;
 
-        foreach (Diagnostic diagnostic in context.Diagnostics)
-        {
-            if (diagnostic.Id != DiagnosticId)
-            {
-                continue;
-            }
-
-            SyntaxNode? node = root.FindNode(diagnostic.Location.SourceSpan, getInnermostNodeForTie: true);
-            VariableDeclaratorSyntax? variable = node as VariableDeclaratorSyntax
-                ?? node?.AncestorsAndSelf().OfType<VariableDeclaratorSyntax>().FirstOrDefault();
-
-            if (variable?.Parent is not VariableDeclarationSyntax declaration
-                || declaration.Parent is not FieldDeclarationSyntax fieldDeclaration)
-            {
-                continue;
-            }
-
-            string propertyName = GetPropertyName(variable.Identifier.Text);
-            context.RegisterCodeFix(
-                CodeAction.Create(
-                    title: $"Convert '{variable.Identifier.Text}' to partial property '{propertyName}'",
-                    createChangedDocument: ct => ConvertToPartialPropertyAsync(context.Document, fieldDeclaration, variable, propertyName, ct),
-                    equivalenceKey: $"ConvertToPartialProperty:{propertyName}"),
-                diagnostic);
+            context.RegisterCodeFix(CodeAction.Create(
+                $"Convert '{plan.Variable.Identifier.Text}' to partial property '{plan.Name}'",
+                ct => ApplyAsync(context.Document.Project.Solution, new[] { plan }, ct), Key), diagnostic);
         }
     }
 
-    private static async Task<Document> ConvertToPartialPropertyAsync(
-        Document document,
-        FieldDeclarationSyntax fieldDeclaration,
-        VariableDeclaratorSyntax variable,
-        string propertyName,
-        CancellationToken cancellationToken)
+    private sealed record Plan(DocumentId Document, VariableDeclaratorSyntax Variable, string Name,
+        Accessibility Access, List<(DocumentId Document, IdentifierNameSyntax Read)> Reads);
+
+    private static async Task<Plan?> PlanAsync(Document document, Diagnostic diagnostic, CancellationToken token)
     {
-        SyntaxNode? root = await document.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false);
-        if (root is null)
+        var root = await document.GetSyntaxRootAsync(token).ConfigureAwait(false);
+        var model = await document.GetSemanticModelAsync(token).ConfigureAwait(false);
+        var variable = root?.FindToken(diagnostic.Location.SourceSpan.Start).Parent as VariableDeclaratorSyntax;
+        if (variable == null || model?.GetDeclaredSymbol(variable, token) is not IFieldSymbol field ||
+            !UsePartialPropertyForObservablePropertyAnalyzer.CanConvert(model.Compilation, variable, field) ||
+            field.GetAttributes().FirstOrDefault(a => a.AttributeClass?.ToDisplayString() == "Prism.SourceGenerators.ObservablePropertyAttribute") is not { } attribute)
+            return null;
+
+        string name = NamingHelpers.GetPropertyNameFromField(field.Name);
+        var reads = new List<(DocumentId, IdentifierNameSyntax)>();
+        var solution = document.Project.Solution;
+
+        // Inactive branches cannot be checked by the semantic model.
+        foreach (var syntax in field.ContainingType.DeclaringSyntaxReferences)
         {
-            return document;
+            if (syntax.GetSyntax(token).DescendantTrivia().Any(t => t.IsKind(SyntaxKind.DisabledTextTrivia)
+                && t.ToString().Contains(field.Name))) return null;
         }
 
-        SyntaxList<AttributeListSyntax> attributeLists = fieldDeclaration.AttributeLists;
-        TypeSyntax type = fieldDeclaration.Declaration.Type;
-        EqualsValueClauseSyntax? initializer = variable.Initializer;
+        var references = await SymbolFinder.FindReferencesAsync(field, solution, token).ConfigureAwait(false);
+        foreach (var location in references.SelectMany(r => r.Locations))
+        {
+            var owner = solution.GetDocument(location.Document.Id);
+            if (owner == null) continue; // Generated parts are rebuilt from the updated declaration.
+            var tree = await owner.GetSyntaxRootAsync(token).ConfigureAwait(false);
+            if (tree?.FindToken(location.Location.SourceSpan.Start).Parent is not IdentifierNameSyntax read ||
+                location.IsImplicit || location.IsCandidateLocation || !SafeRead(read, field,
+                    (await owner.GetSemanticModelAsync(token).ConfigureAwait(false))!, token)) return null;
+            reads.Add((owner.Id, read));
+        }
 
-        PropertyDeclarationSyntax property = SyntaxFactory.PropertyDeclaration(type, SyntaxFactory.Identifier(propertyName))
-            .WithAttributeLists(attributeLists)
-            .WithModifiers(SyntaxFactory.TokenList(
-                SyntaxFactory.Token(SyntaxKind.PublicKeyword).WithTrailingTrivia(SyntaxFactory.Space),
-                SyntaxFactory.Token(SyntaxKind.PartialKeyword).WithTrailingTrivia(SyntaxFactory.Space)))
-            .WithAccessorList(SyntaxFactory.AccessorList(SyntaxFactory.List(new[]
-            {
-                SyntaxFactory.AccessorDeclaration(SyntaxKind.GetAccessorDeclaration)
-                    .WithSemicolonToken(SyntaxFactory.Token(SyntaxKind.SemicolonToken)),
-                SyntaxFactory.AccessorDeclaration(SyntaxKind.SetAccessorDeclaration)
-                    .WithSemicolonToken(SyntaxFactory.Token(SyntaxKind.SemicolonToken)),
-            })))
-            .WithInitializer(initializer)
-            .WithSemicolonToken(SyntaxFactory.Token(SyntaxKind.SemicolonToken))
-            .WithAdditionalAnnotations(Formatter.Annotation);
-
-        SyntaxNode newRoot = root.ReplaceNode(fieldDeclaration, property);
-        return document.WithSyntaxRoot(newRoot);
+        return new Plan(document.Id, variable, name,
+            ObservablePropertyGenerator.ReadPropertyAccessFromObservablePropertyAttribute(attribute), reads);
     }
 
-    private static string GetPropertyName(string fieldName)
+    // Setter calls can execute user code. A field write, ref escape or nameof must never
+    // silently become a property assignment, a different storage location or a new string.
+    private static bool SafeRead(IdentifierNameSyntax read, IFieldSymbol field, SemanticModel model, CancellationToken token)
     {
-        if (fieldName.StartsWith("m_") && fieldName.Length > 2)
+        // A derived receiver may hide the generated property. Replacing a value-type
+        // receiver with a property also makes mutating calls operate on a copy.
+        ExpressionSyntax access = read;
+        ExpressionSyntax? receiver = null;
+        if (read.Parent is MemberAccessExpressionSyntax member && member.Name == read)
         {
-            return char.ToUpperInvariant(fieldName[2]) + fieldName[2..];
+            access = member;
+            receiver = member.Expression;
         }
-
-        if (fieldName.StartsWith('_') && fieldName.Length > 1)
+        else if (read.Parent is MemberBindingExpressionSyntax binding)
         {
-            return char.ToUpperInvariant(fieldName[1]) + fieldName[2..];
+            access = binding;
+            receiver = binding.Ancestors().OfType<ConditionalAccessExpressionSyntax>().FirstOrDefault()?.Expression;
         }
+        var receiverType = receiver == null ? model.GetEnclosingSymbol(read.SpanStart, token)?.ContainingType
+            : model.GetTypeInfo(receiver, token).Type;
+        if (!SymbolEqualityComparer.Default.Equals(receiverType?.OriginalDefinition, field.ContainingType.OriginalDefinition))
+            return false;
 
-        return char.ToUpperInvariant(fieldName[0]) + fieldName[1..];
+        while (access.Parent is ParenthesizedExpressionSyntax parenthesized)
+            access = parenthesized;
+        if (!field.Type.IsReferenceType && access.Parent is MemberAccessExpressionSyntax or ElementAccessExpressionSyntax or ConditionalAccessExpressionSyntax)
+            return false;
+
+        foreach (var parent in read.Ancestors())
+        {
+            if (parent is AssignmentExpressionSyntax assignment && assignment.Left.Span.Contains(read.Span) ||
+                parent is RefExpressionSyntax or PostfixUnaryExpressionSyntax or PrefixUnaryExpressionSyntax ||
+                parent is ArgumentSyntax arg && (arg.RefKindKeyword.RawKind != 0 ||
+                    (arg.Parent is TupleExpressionSyntax && arg.NameColon == null)) ||
+                parent is InvocationExpressionSyntax { Expression: IdentifierNameSyntax { Identifier.ValueText: "nameof" } } ||
+                parent is AnonymousObjectMemberDeclaratorSyntax { NameEquals: null } ||
+                parent is AttributeSyntax or NameColonSyntax or CrefSyntax)
+                return false;
+            if (parent is StatementSyntax) break;
+        }
+        return true;
+    }
+
+    private static async Task<Solution> ApplyAsync(Solution solution, IEnumerable<Plan> plans, CancellationToken token)
+    {
+        var conversions = plans.ToArray();
+        var ids = conversions.Select(p => p.Document).Concat(conversions.SelectMany(p => p.Reads.Select(r => r.Document))).Distinct();
+        foreach (var id in ids)
+        {
+            var document = solution.GetDocument(id)!;
+            var root = (await document.GetSyntaxRootAsync(token).ConfigureAwait(false))!;
+            var fields = conversions.Where(p => p.Document == id)
+                .GroupBy(p => (FieldDeclarationSyntax)p.Variable.Parent!.Parent!).ToArray();
+            var reads = conversions.SelectMany(p => p.Reads.Where(r => r.Document == id)
+                .Select(r => (r.Read, p.Name))).ToDictionary(r => r.Read, r => r.Name);
+
+            var tracked = root.TrackNodes(fields.Select(f => (SyntaxNode)f.Key).Concat(reads.Keys));
+            foreach (var pair in reads)
+            {
+                token.ThrowIfCancellationRequested();
+                var read = tracked.GetCurrentNode(pair.Key)!;
+                ExpressionSyntax replacement = IdentifierName(pair.Value);
+                if (read.Parent is not MemberAccessExpressionSyntax { Name: var member } || member != read)
+                {
+                    if (read.Parent is not MemberBindingExpressionSyntax)
+                        replacement = MemberAccessExpression(SyntaxKind.SimpleMemberAccessExpression,
+                            ThisExpression(), IdentifierName(pair.Value));
+                }
+                tracked = tracked.ReplaceNode(read, replacement.WithTriviaFrom(read));
+            }
+            foreach (var group in fields)
+            {
+                var field = tracked.GetCurrentNode(group.Key)!;
+                var edits = group.ToDictionary(p => p.Variable.Identifier.ValueText);
+                tracked = tracked.ReplaceNode(field, Split(field, edits));
+            }
+            solution = solution.WithDocumentSyntaxRoot(id, tracked);
+        }
+        return solution;
+    }
+
+    private static IEnumerable<MemberDeclarationSyntax> Split(FieldDeclarationSyntax field, Dictionary<string, Plan> edits)
+    {
+        // Keep declaration order, including the order of sibling initializer side effects.
+        var variables = field.Declaration.Variables;
+        for (int i = 0; i < variables.Count; i++)
+        {
+            var variable = variables[i];
+            MemberDeclarationSyntax member = field.WithDeclaration(field.Declaration.WithVariables(SingletonSeparatedList(variable)));
+            if (edits.TryGetValue(variable.Identifier.ValueText, out var plan))
+            {
+                member = PropertyDeclaration(field.Declaration.Type, plan.Name)
+                    .WithAttributeLists(field.AttributeLists)
+                    .WithModifiers(plan.Access.ToSyntaxTokenList().Add(Token(SyntaxKind.PartialKeyword)))
+                    .WithAccessorList(AccessorList(List(new[]
+                    {
+                        AccessorDeclaration(SyntaxKind.GetAccessorDeclaration).WithSemicolonToken(Token(SyntaxKind.SemicolonToken)),
+                        AccessorDeclaration(SyntaxKind.SetAccessorDeclaration).WithSemicolonToken(Token(SyntaxKind.SemicolonToken))
+                    })))
+                    .WithInitializer(variable.Initializer)
+                    .WithSemicolonToken(variable.Initializer == null ? default : Token(SyntaxKind.SemicolonToken));
+            }
+            yield return member.WithLeadingTrivia(i == 0 ? field.GetLeadingTrivia() : default(SyntaxTriviaList))
+                .WithTrailingTrivia(i == variables.Count - 1 ? field.GetTrailingTrivia() : TriviaList(ElasticCarriageReturnLineFeed))
+                .WithAdditionalAnnotations(Formatter.Annotation);
+        }
+    }
+
+    // BatchFixer cannot merge two replacements for different variables in the same declaration.
+    private sealed class ConvertAll : FixAllProvider
+    {
+        public override async Task<CodeAction?> GetFixAsync(FixAllContext context)
+        {
+            if (context.CodeActionEquivalenceKey != Key) return null;
+            var documents = context.Scope switch
+            {
+                FixAllScope.Document => new[] { context.Document! }.AsEnumerable(),
+                FixAllScope.Project => context.Project.Documents,
+                FixAllScope.Solution => context.Solution.Projects.Where(p => p.Language == LanguageNames.CSharp).SelectMany(p => p.Documents),
+                _ => Enumerable.Empty<Document>()
+            };
+            var plans = new List<Plan>();
+            foreach (var document in documents)
+            {
+                foreach (var diagnostic in await context.GetDocumentDiagnosticsAsync(document).ConfigureAwait(false))
+                {
+                    if (diagnostic.Id != DiagnosticId) continue;
+                    var plan = await PlanAsync(document, diagnostic, context.CancellationToken).ConfigureAwait(false);
+                    if (plan != null) plans.Add(plan);
+                }
+            }
+            return plans.Count == 0 ? null : CodeAction.Create("Convert fields to partial properties",
+                ct => ApplyAsync(context.Solution, plans, ct), Key);
+        }
     }
 }

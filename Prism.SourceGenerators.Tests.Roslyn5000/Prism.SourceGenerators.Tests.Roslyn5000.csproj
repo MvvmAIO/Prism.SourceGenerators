@@ -1,6 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+  <ItemGroup>
+    <Compile Include="../Prism.SourceGenerators.Tests/WorkspaceRegressionTests.cs" Link="WorkspaceRegressionTests.cs" />
+  </ItemGroup>
   <PropertyGroup>
+    <DefineConstants>$(DefineConstants);TEST_ROSLYN_5000</DefineConstants>
     <TargetFramework>net8.0</TargetFramework>
     <IsPackable>false</IsPackable>
     <Nullable>enable</Nullable>
