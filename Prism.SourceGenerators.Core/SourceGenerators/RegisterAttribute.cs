@@ -87,7 +87,8 @@ public class RegisterTransientAttribute<T> : Attribute
 [AttributeUsage(AttributeTargets.Class, Inherited = false, AllowMultiple = true)]
 public class RegisterForNavigationAttribute : Attribute
 {
-    public required Type ViewModelType { get; init; }
+    /// <summary>Required view model type. Omitting this argument produces PSG4008. Null or unresolved values produce PSG4002.</summary>
+    public Type ViewModelType { get; init; } = null!;
 
     public string? Name { get; set; } = null;
 }
@@ -101,7 +102,8 @@ public class RegisterForNavigationAttribute<TViewModel> : Attribute
 [AttributeUsage(AttributeTargets.Class, Inherited = false, AllowMultiple = true)]
 public class RegisterDialogAttribute : Attribute
 {
-    public required Type ViewModelType { get; init; }
+    /// <summary>Required view model type. Omitting this argument produces PSG4008. Null or unresolved values produce PSG4002.</summary>
+    public Type ViewModelType { get; init; } = null!;
 
     public string? Name { get; set; } = null;
 }
