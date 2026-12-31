@@ -6,6 +6,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Prism.SourceGenerators.Diagnostics;
 using Prism.SourceGenerators.Helpers;
+using Prism.SourceGenerators.Extensions;
 using Prism.SourceGenerators.Models;
 
 namespace Prism.SourceGenerators;
@@ -27,10 +28,12 @@ internal static class DialogAwareMetadataExtractor
         {
             return new Result<DialogAwareGenerationInfo>(default!, ImmutableArray<DiagnosticInfo>.Empty);
         }
+        if (!AttributeDataExtensions.OwnsDeclaration(context, token))
+            return new(default!, ImmutableArray<DiagnosticInfo>.Empty);
 
         Compilation compilation = context.SemanticModel.Compilation;
         string? dialogsNamespace = PrismDialogsModel.ResolveDialogsNamespace(compilation);
-        ImmutableArray<DiagnosticInfo> diagnostics = ValidatePartial(classSymbol);
+        ImmutableArray<DiagnosticInfo> diagnostics = ValidatePartial(classSymbol, token);
 
         (EquatableArray<ParameterBindingInfo> bindings, ImmutableArray<DiagnosticInfo> bindingDiagnostics) =
             ParameterBinding.Extract(classSymbol, ParameterBindingKind.Dialog, compilation, token);
@@ -58,8 +61,8 @@ internal static class DialogAwareMetadataExtractor
                 generate,
                 hide,
                 PropertyChangingAnalysis.WillGenerateChanged(classSymbol) ||
-                    PropertyChangingAnalysis.HasHelper(classSymbol, "SetProperty", compilation, compilation.GetSpecialType(SpecialType.System_String)),
-                NavigationAwareMetadataExtractor.ResolveHook(classSymbol, "CanCloseDialogCore", null),
+                    PropertyChangingAnalysis.HasHelper(classSymbol, "SetProperty", compilation, token, compilation.GetSpecialType(SpecialType.System_String)),
+                NavigationAwareMetadataExtractor.ResolveHook(classSymbol, "CanCloseDialogCore", null, token),
                 bindings),
             allDiagnostics);
     }
@@ -69,7 +72,7 @@ internal static class DialogAwareMetadataExtractor
     internal static bool CanImplement(INamedTypeSymbol type, Compilation compilation, CancellationToken token)
     {
         if (PrismDialogsModel.ResolveDialogsNamespace(compilation) is not { } ns ||
-            !ValidatePartial(type).IsEmpty || ResolveTitle(type, compilation, ns, token).Conflict is not null)
+            !ValidatePartial(type, token).IsEmpty || ResolveTitle(type, compilation, ns, token).Conflict is not null)
             return false;
 
         return !ParameterBinding.Extract(type, ParameterBindingKind.Dialog, compilation, token)
@@ -136,10 +139,10 @@ internal static class DialogAwareMetadataExtractor
         return string.Empty;
     }
 
-    private static ImmutableArray<DiagnosticInfo> ValidatePartial(INamedTypeSymbol classSymbol)
+    private static ImmutableArray<DiagnosticInfo> ValidatePartial(INamedTypeSymbol classSymbol, System.Threading.CancellationToken token)
     {
         bool isPartial = classSymbol.DeclaringSyntaxReferences
-            .Select(reference => reference.GetSyntax())
+            .Select(reference => reference.GetSyntax(token))
             .OfType<TypeDeclarationSyntax>()
             .Any(syntax => syntax.Modifiers.Any(Microsoft.CodeAnalysis.CSharp.SyntaxKind.PartialKeyword));
 

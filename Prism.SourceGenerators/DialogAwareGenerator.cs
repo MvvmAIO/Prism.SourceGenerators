@@ -19,7 +19,8 @@ public sealed class DialogAwareGenerator : IIncrementalGenerator
                 .ForAttributeWithMetadataName(
                     DialogAwareMetadataExtractor.DialogAwareAttributeMetadataName,
                     static (node, _) => node is ClassDeclarationSyntax or RecordDeclarationSyntax,
-                    static (ctx, token) => DialogAwareMetadataExtractor.ExtractGenerationInfo(ctx, token));
+                    static (ctx, token) => DialogAwareMetadataExtractor.ExtractGenerationInfo(ctx, token))
+                .Track("Prism.DialogAware.Model");
 
         context.RegisterSourceOutput(
             classInfos.Where(static item => !item.Errors.IsEmpty),

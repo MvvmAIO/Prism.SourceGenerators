@@ -27,6 +27,8 @@ internal static class BindableValidatorMetadataExtractor
         CancellationToken token)
     {
         INamedTypeSymbol classSymbol = (INamedTypeSymbol)context.TargetSymbol;
+        if (!AttributeDataExtensions.OwnsDeclaration(context, token))
+            return new(default!, ImmutableArray<DiagnosticInfo>.Empty);
 
         if (classSymbol.TypeKind != TypeKind.Class)
         {
@@ -90,7 +92,7 @@ internal static class BindableValidatorMetadataExtractor
         else if (TypeHierarchyProvidesNotifyPropertyChanged(classSymbol, compilation))
         {
             if (!PropertyChangingAnalysis.WillGenerateChanged(classSymbol)
-                && !PropertyChangingAnalysis.HasHelper(classSymbol, "RaisePropertyChanged", compilation))
+                && !PropertyChangingAnalysis.HasHelper(classSymbol, "RaisePropertyChanged", compilation, token))
                 return new(default!, ImmutableArray.Create(DiagnosticInfo.Create(
                     ObservableDiagnostics.IncompatibleHelper, classSymbol, classSymbol.Name, "RaisePropertyChanged(string)")));
 

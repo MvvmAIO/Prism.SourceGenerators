@@ -45,20 +45,32 @@ internal static class ObservablePropertySyntax
         propertySource.AppendLine($"    {info.Getter} => {backingField};");
         propertySource.AppendLine($"    {info.Setter}");
         propertySource.AppendLine("    {");
-        propertySource.AppendLine($"        if (!global::System.Collections.Generic.EqualityComparer<{info.FieldType}>.Default.Equals({backingField}, value))");
+        // Dynamic is object at the CLR boundary. Bind callbacks and the ref argument
+        // statically, while keeping the public signature and actual storage intact.
+        string bindingType = info.FieldType;
+        string incoming = "value";
+        if (info.IsDynamic)
+        {
+            bindingType = info.FieldType.EndsWith("?", System.StringComparison.Ordinal) ? "object?" : "object";
+            propertySource.AppendLine($"        ref {bindingType} __storage = ref {backingField};");
+            propertySource.AppendLine($"        {bindingType} __incoming = value;");
+            backingField = "__storage";
+            incoming = "__incoming";
+        }
+        propertySource.AppendLine($"        if (!global::System.Collections.Generic.EqualityComparer<{bindingType}>.Default.Equals({backingField}, {incoming}))");
         propertySource.AppendLine("        {");
-        propertySource.AppendLine($"            {info.FieldType} oldValue = {backingField};");
+        propertySource.AppendLine($"            {bindingType} oldValue = {backingField};");
         propertySource.AppendLine("            if (global::Prism.SourceGenerators.__Internals.FeatureSwitches.EnableINotifyPropertyChangingSupport)");
         propertySource.AppendLine("            {");
         propertySource.AppendLine($"                this.RaisePropertyChanging(nameof({propertyName}));");
         propertySource.AppendLine("            }");
         propertySource.AppendLine();
-        propertySource.AppendLine($"            On{info.PropertyName}Changing(value);");
-        propertySource.AppendLine($"            On{info.PropertyName}Changing(oldValue, value);");
-        propertySource.AppendLine($"            if (!this.SetProperty(ref {backingField}, value, () =>");
+        propertySource.AppendLine($"            On{info.PropertyName}Changing({incoming});");
+        propertySource.AppendLine($"            On{info.PropertyName}Changing(oldValue, {incoming});");
+        propertySource.AppendLine($"            if (!this.SetProperty(ref {backingField}, {incoming}, () =>");
         propertySource.AppendLine("            {");
-        propertySource.AppendLine($"                On{info.PropertyName}Changed(value);");
-        propertySource.AppendLine($"                On{info.PropertyName}Changed(oldValue, value);");
+        propertySource.AppendLine($"                On{info.PropertyName}Changed({incoming});");
+        propertySource.AppendLine($"                On{info.PropertyName}Changed(oldValue, {incoming});");
         propertySource.AppendLine("            }))");
         propertySource.AppendLine("            {");
         propertySource.AppendLine("                return;");

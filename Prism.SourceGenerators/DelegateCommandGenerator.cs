@@ -66,7 +66,8 @@ public sealed class DelegateCommandGenerator : IIncrementalGenerator
         System.Threading.CancellationToken token = default)
     {
         if (!SyntaxFacts.IsValidIdentifier(name) || SyntaxFacts.GetKeywordKind(name) != SyntaxKind.None ||
-            name == type.Name || !type.GetMembers(name).IsEmpty)
+            name == type.Name || !type.GetMembers(name).IsEmpty
+            || ObservablePropertyGenerator.ConflictsWithGeneratedMember(type, name, token))
             return true;
 
         string? backingField = useFieldKeyword ? null : NamingHelpers.GetBackingFieldName(name);
@@ -116,7 +117,8 @@ public sealed class DelegateCommandGenerator : IIncrementalGenerator
                         Parent: ClassDeclarationSyntax or RecordDeclarationSyntax
                     },
                     static (context, token) => ExtractCommandInfos(context, asyncAttribute: false, token))
-                .SelectMany(static (results, _) => results);
+                .SelectMany(static (results, _) => results)
+                .Track("Prism.DelegateCommand.Sync");
 
         RegisterDiagnosticsAndCommands(context, delegateCommandInfos);
 
@@ -130,7 +132,8 @@ public sealed class DelegateCommandGenerator : IIncrementalGenerator
                         Parent: ClassDeclarationSyntax or RecordDeclarationSyntax
                     },
                     static (context, token) => ExtractCommandInfos(context, asyncAttribute: true, token))
-                .SelectMany(static (results, _) => results);
+                .SelectMany(static (results, _) => results)
+                .Track("Prism.DelegateCommand.Async");
 
         RegisterDiagnosticsAndCommands(context, asyncCommandInfos);
 
@@ -437,7 +440,7 @@ public sealed class DelegateCommandGenerator : IIncrementalGenerator
             if (attr.AttributeClass?.ToDisplayString() != ObservesPropertyAttributeName)
                 continue;
 
-            foreach (string name in attr.GetStringArguments())
+            foreach (string name in attr.GetStringArguments(token))
             {
                 if (!seen.Add(name))
                     continue;
