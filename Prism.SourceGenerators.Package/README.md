@@ -6,10 +6,10 @@ Roslyn **source generators** for the [Prism](https://github.com/PrismLibrary/Pri
 
 ## Installation
 
-The install example pins the published 0.8.2 release. Changes under [Unreleased](https://github.com/MvvmAIO/Prism.SourceGenerators/blob/master/CHANGELOG.md#unreleased) require a local build. When repacking a library with that build, keep the package as a dependency so Core reaches the application.
+The install example pins the published 0.8.3 release. When repacking a library, keep the package as a dependency so Core reaches the application.
 
 ```xml
-<PackageReference Include="MvvmAIO.Prism.SourceGenerators" Version="0.8.2" />
+<PackageReference Include="MvvmAIO.Prism.SourceGenerators" Version="0.8.3" />
 ```
 
 > **Prism.Core 8.1.97 + async commands?** Also install [`MvvmAIO.Prism.Bcl.Commands`](https://www.nuget.org/packages/MvvmAIO.Prism.Bcl.Commands) for `AsyncDelegateCommand`. Prism 9+ already ships these types.
@@ -31,7 +31,7 @@ The install example pins the published 0.8.2 release. Changes under [Unreleased]
 
 ### Observable Properties
 
-> Stable C# 13 support for partial properties without initializers is **unreleased**. With NuGet 0.8.2 use fields or C# 14 for partial properties.
+> Stable C# 13 supports partial properties without initializers starting in **0.8.3**. For a C# 13 initializer, use a field or move initialization to the constructor.
 
 Stable C# 13 uses generated storage. For an initializer use C# 14 or a preview compiler with `field` support, or initialize in a constructor.
 

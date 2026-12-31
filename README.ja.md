@@ -70,7 +70,7 @@ public partial class MainViewModel : BindableBase
 
 #### パーシャルプロパティターゲット (C# 13+)
 
-> 安定版 C# 13 の初期化子なし部分プロパティへの対応は未公開です。NuGet 0.8.2 ではフィールド形式を使うか、C# 14 で部分プロパティをコンパイルしてください。
+> **0.8.3** から安定版 C# 13 の初期化子なし部分プロパティに対応しています。C# 13 で初期化子が必要な場合は、フィールド形式を使うかコンストラクターで初期化してください。
 
 安定版 C# 13 ではバッキングフィールドが生成されます。初期化子には C# 14 または `field` 対応のプレビュー版が必要です。コンストラクターで代入することもできます。
 
@@ -428,10 +428,10 @@ public partial class FormViewModel : BindableValidator
 
 ## インストール
 
-インストール例は公開済みの 0.8.2 です。[未公開の変更](CHANGELOG.md#unreleased) はローカルでビルドしてください。ライブラリの再パッケージ時には Core がアプリに届くよう依存関係を保持します。
+インストール例は公開済みの 0.8.3 です。ライブラリの再パッケージ時には Core がアプリに届くよう依存関係を保持します。
 
 ```xml
-<PackageReference Include="MvvmAIO.Prism.SourceGenerators" Version="0.8.2" />
+<PackageReference Include="MvvmAIO.Prism.SourceGenerators" Version="0.8.3" />
 ```
 
 または:

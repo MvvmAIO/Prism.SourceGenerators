@@ -4,13 +4,13 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
-- Preserve public validation properties during full trimming in both inline and inherited validators. Test published .NET 8 and .NET 10 apps.
-- Bind dynamic setters statically and report notification and hook name collisions through PSG1003 and PSG5005. Keep unrelated generated files when a class attribute is duplicated.
-- Merge nested type edits in Make Partial Fix All. Cache registration calls independently of diagnostic locations, track projections on Roslyn 4.12+ and propagate cancellation through syntax lookups.
-- Use `0.0.0-local` for both direct packs without an explicit version. Release builds still supply their version.
+## [0.8.3] - 2027-01-01
 
 ### Fixed
 
+- Preserve public validation properties during full trimming in both inline and inherited validators. Test published .NET 8 and .NET 10 apps.
+- Bind dynamic setters statically and report notification, hook and `[BindableValidator]` member name collisions through PSG1003 and PSG5005. Keep unrelated generated files when a class attribute is duplicated.
+- Merge nested type edits in Make Partial Fix All. Cache registration calls independently of diagnostic locations, track projections on Roslyn 4.12+ and propagate cancellation through syntax lookups.
 - Keep Core and Annotations in the runtime graph when repacking libraries. Respect explicit Core references, the analyzer switch and local analyzer projects. Pack actual target paths and use the requested product version across both packages.
 - Generate backing storage for stable C# 13 partial properties without initializers. Preserve accessor contracts and metadata, stop after rejected writes and validate the stored value before explicitly refreshing commands. Inline validation preserves existing base types.
 - Preserve independent output for split types, case-sensitive names, repeated notification targets and old Roslyn hosts. Fix reentrant error tracking, object-level validation and changing notifications across inheritance.
@@ -24,7 +24,8 @@ All notable changes to this project are documented in this file.
 
 ### Changed
 
-- See [unreleased diagnostics](Prism.SourceGenerators/AnalyzerReleases.Unshipped.md) for PSG0009, PSG1003–1006, PSG4003–4008, PSG5002–5007, PSG7009–7011 and PSG7106–7107. Constrain generic command parameters to reference types where applicable. Navigation and dialog registrations share view keys. Named scoped registrations require a supported API. Use an unnamed registration when appropriate. For a C# 13 initializer use a field or move initialization to the constructor.
+- Use `0.0.0-local` for both direct packs without an explicit version. Release builds still supply their version.
+- See [shipped diagnostics](Prism.SourceGenerators/AnalyzerReleases.Shipped.md#release-083) for PSG0009, PSG1003–1006, PSG4003–4008, PSG5002–5007, PSG7009–7011 and PSG7106–7107. Constrain generic command parameters to reference types where applicable. Navigation and dialog registrations share view keys. Named scoped registrations require a supported API. Use an unnamed registration when appropriate. For a C# 13 initializer use a field or move initialization to the constructor.
 - When upgrading libraries, remove legacy `PrivateAssets="all"` or `IncludeAssets` filters on the main package if consumers require Core. Keep the Prism 8 async command package separate.
 - **Parameter Binding** extract/emit logic is centralized in `ParameterBinding` (`ParameterBindingKind.Navigation` / `.Dialog`) shared by NavigationAware and DialogAware.
 - **Command Naming** — `NamingHelpers.GetCommandName` is the single rule for DelegateCommand, NavigateCommand, and ShowDialogCommand: strip a trailing `Async`, then always append `Command`. Region/Dialog methods previously named `FooAsync` generated `FooAsyncCommand`; they now generate `FooCommand` (breaking for those call sites).
