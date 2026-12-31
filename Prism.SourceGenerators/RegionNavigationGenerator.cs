@@ -22,7 +22,8 @@ public sealed class RegionNavigationGenerator : IIncrementalGenerator
                     {
                         Parent: ClassDeclarationSyntax or RecordDeclarationSyntax
                     },
-                    static (ctx, token) => RegionNavigationMetadataExtractor.ExtractNavigateCommand(ctx, token));
+                    static (ctx, token) => RegionNavigationMetadataExtractor.ExtractNavigateCommand(ctx, token))
+                .Track("Prism.RegionNavigation.Command");
 
         RegisterNavigateCommandOutput(context, navigateCommands);
 
@@ -31,7 +32,8 @@ public sealed class RegionNavigationGenerator : IIncrementalGenerator
                 .ForAttributeWithMetadataName(
                     RegionNavigationMetadataExtractor.NavigateOnChangedAttributeMetadataName,
                     static (node, _) => node is VariableDeclaratorSyntax or PropertyDeclarationSyntax,
-                    static (ctx, token) => RegionNavigationMetadataExtractor.ExtractNavigateOnChanged(ctx, token));
+                    static (ctx, token) => RegionNavigationMetadataExtractor.ExtractNavigateOnChanged(ctx, token))
+                .Track("Prism.RegionNavigation.Changed");
 
         context.RegisterSourceOutput(
             navigateOnChanged.Where(static item => !item.Errors.IsEmpty),

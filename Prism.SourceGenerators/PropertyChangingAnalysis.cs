@@ -75,7 +75,7 @@ internal static class PropertyChangingAnalysis
         return false;
     }
 
-    internal static bool HasHelper(INamedTypeSymbol type, string name, Compilation compilation, ITypeSymbol? valueType = null)
+    internal static bool HasHelper(INamedTypeSymbol type, string name, Compilation compilation, CancellationToken token, ITypeSymbol? valueType = null)
     {
         // For an actual call, ask the consumer's binder which overload wins. A
         // signature-only search can select a hidden base method or ignore generic
@@ -84,10 +84,10 @@ internal static class PropertyChangingAnalysis
         {
             foreach (var reference in type.DeclaringSyntaxReferences)
             {
-                if (reference.GetSyntax() is not TypeDeclarationSyntax declaration || declaration.OpenBraceToken.IsMissing
+                if (reference.GetSyntax(token) is not TypeDeclarationSyntax declaration || declaration.OpenBraceToken.IsMissing
                     || declaration.OpenBraceToken.RawKind == 0)
                     continue;
-                string? argumentType = valueType?.GetFullyQualifiedName();
+                string? argumentType = valueType?.TypeKind == TypeKind.Dynamic ? "object" : valueType?.GetFullyQualifiedName();
                 string argument = name switch
                 {
                     "SetProperty" => $"ref default({argumentType}), default({argumentType}), () => {{ }}",
@@ -118,7 +118,7 @@ internal static class PropertyChangingAnalysis
     // A same-pass base helper is not yet visible to Roslyn. Only a matching
     // hand-written candidate can hide it, not a method with unrelated arguments.
     internal static bool BlocksGeneratedHelper(
-        INamedTypeSymbol type, string name, Compilation compilation, ITypeSymbol? valueType = null)
+        INamedTypeSymbol type, string name, Compilation compilation, CancellationToken token, ITypeSymbol? valueType = null)
     {
         for (var current = type; current is not null; current = current.BaseType)
         {
@@ -126,7 +126,7 @@ internal static class PropertyChangingAnalysis
             {
                 if (member is IMethodSymbol method && compilation.IsSymbolAccessibleWithin(method, type)
                     && MatchesArguments(method, valueType))
-                    return !HasHelper(type, name, compilation, valueType);
+                    return !HasHelper(type, name, compilation, token, valueType);
             }
         }
         return false;
@@ -182,12 +182,12 @@ internal static class PropertyChangingAnalysis
         string channel = changing ? "PropertyChanging" : "PropertyChanged";
         if (changing && InheritsGeneratedChanging(type, token))
         {
-            if (BlocksGeneratedHelper(type, "RaisePropertyChanging", compilation))
+            if (BlocksGeneratedHelper(type, "RaisePropertyChanging", compilation, token))
                 problem = "RaisePropertyChanging(string)";
             return NotificationMembers.None;
         }
 
-        bool hasRaise = HasHelper(type, "Raise" + channel, compilation);
+        bool hasRaise = HasHelper(type, "Raise" + channel, compilation, token);
         if (changing && hasRaise && Implements(type, "INotifyPropertyChanging"))
             return NotificationMembers.None;
 
@@ -227,7 +227,7 @@ internal static class PropertyChangingAnalysis
         }
         if (!changing)
         {
-            if (!HasHelper(type, "SetProperty", compilation))
+            if (!HasHelper(type, "SetProperty", compilation, token))
             {
                 if (BlocksSetWithCallback(type))
                 {
