@@ -1,6 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
+    <Compile Include="../Prism.SourceGenerators.Tests/GeneratorTestHarness.cs" Link="GeneratorTestHarness.cs" />
+    <Compile Include="../Prism.SourceGenerators.Tests/PipelineRegressionTests.cs" Link="PipelineRegressionTests.cs" />
     <Compile Include="../Prism.SourceGenerators.Tests/WorkspaceRegressionTests.cs" Link="WorkspaceRegressionTests.cs" />
   </ItemGroup>
   <PropertyGroup>
@@ -15,6 +17,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="Prism.Core" Version="8.1.97" />
     <PackageReference Include="Microsoft.Bcl.AsyncInterfaces" Version="9.0.0" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.13.0" />
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="$(PrismSourceGeneratorsTestsRoslynVersion)" />

@@ -238,6 +238,50 @@ public sealed class WorkspaceRegressionTests
         Assert.NotNull((await Compile(changedSecond)).GetType("Vm")!.GetProperty("Count"));
     }
 
+    [Theory]
+    [InlineData(FixAllScope.Document)]
+    [InlineData(FixAllScope.Project)]
+    [InlineData(FixAllScope.Solution)]
+    public async Task Make_partial_merges_overlapping_ancestors(FixAllScope scope)
+    {
+        using var ws = new AdhocWorkspace();
+        var first = Create(ws, """
+            // preserve this comment
+            class Outer
+            {
+            #region Models
+                [BindableBase] class Left { }
+                [BindableBase] class Right { }
+            #endregion
+            }
+            """, LanguageVersion.CSharp13);
+        var peer = ws.AddDocument(first.Project.Id, "Peer.cs",
+            SourceText.From("using Prism.SourceGenerators; [BindableBase] class Peer { }"));
+        var other = Create(ws, "[BindableBase] class Other { }", LanguageVersion.CSharp13);
+        first = ws.CurrentSolution.GetDocument(first.Id)!;
+        var all = (await Diagnostics(first)).AddRange(await Diagnostics(other));
+        var tree = await first.GetSyntaxTreeAsync(TestContext.Current.CancellationToken);
+        var provider = new MakePartialCodeFixProvider();
+        var target = all.First(d => d.Id == "PSG0004" && d.Location.SourceTree == tree);
+        var action = Assert.Single(await Actions(first, target, provider));
+        var context = new FixAllContext(first, provider, scope, action.EquivalenceKey, [target.Id],
+            new TestDiagnostics(all), TestContext.Current.CancellationToken);
+        var batch = await provider.GetFixAllProvider().GetFixAsync(context);
+        var changed = await Apply(first, Assert.IsAssignableFrom<CodeAction>(batch));
+        var text = (await changed.GetTextAsync(TestContext.Current.CancellationToken)).ToString();
+        Assert.Contains("// preserve this comment", text);
+        Assert.Contains("#region Models", text);
+        Assert.Contains("#endregion", text);
+        foreach (var name in new[] { "Outer", "Left", "Right" })
+            Assert.Contains("partial class " + name, text);
+        Assert.DoesNotContain("partial partial", text);
+        var solution = changed.Project.Solution;
+        Assert.Equal(scope != FixAllScope.Document,
+            (await solution.GetDocument(peer.Id)!.GetTextAsync(TestContext.Current.CancellationToken)).ToString().Contains("partial class Peer"));
+        Assert.Equal(scope == FixAllScope.Solution,
+            (await solution.GetDocument(other.Id)!.GetTextAsync(TestContext.Current.CancellationToken)).ToString().Contains("partial class Other"));
+    }
+
     private sealed class TestDiagnostics(ImmutableArray<Diagnostic> diagnostics) : FixAllContext.DiagnosticProvider
     {
         public override async Task<IEnumerable<Diagnostic>> GetDocumentDiagnosticsAsync(Document document, CancellationToken token)
@@ -247,7 +291,11 @@ public sealed class WorkspaceRegressionTests
         }
         public override Task<IEnumerable<Diagnostic>> GetProjectDiagnosticsAsync(Project project, CancellationToken token) =>
             Task.FromResult(Enumerable.Empty<Diagnostic>());
-        public override Task<IEnumerable<Diagnostic>> GetAllDiagnosticsAsync(Project project, CancellationToken token) =>
-            Task.FromResult<IEnumerable<Diagnostic>>(diagnostics);
+        public override async Task<IEnumerable<Diagnostic>> GetAllDiagnosticsAsync(Project project, CancellationToken token)
+        {
+            // Roslyn queries one project at a time, including for solution scope.
+            var compilation = await project.GetCompilationAsync(token);
+            return diagnostics.Where(d => d.Location.SourceTree is { } tree && compilation!.ContainsSyntaxTree(tree));
+        }
     }
 }
