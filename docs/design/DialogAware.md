@@ -28,3 +28,7 @@
 
 - `NavigationDialogGeneratorTests.cs`、`UiRegressionTests.cs`
 - `tests/PrismContracts/verify.ps1` 验证生命周期返回值、继承成员、特殊键与实际读回值。
+
+## 分部声明与取消
+
+不可重复的类特性由首个标注的分部声明负责输出。保留 CS0579，避免重复 hint 影响其他类型。分部检查和决策钩子解析将调用方取消令牌传给语法读取。

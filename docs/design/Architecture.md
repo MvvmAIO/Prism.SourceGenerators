@@ -35,3 +35,13 @@ SDK 根据编译器兼容性选择一份 `roslyn4.0`、`roslyn4.3`、`roslyn4.12
 
 - [wiki/Architecture.md](../../wiki/Architecture.md)（Wiki 同步副本）
 - [DEVELOPMENT.md](../DEVELOPMENT.md)
+
+## 增量边界与批量编辑
+
+共享代码在 4.12 和 5.0 宿主为模型投影添加 `Prism.*` 跟踪名。4.0.1 和 4.3.1 的 `Track` 直接返回输入。名称只用于测试和分析。语义提取中的语法引用查找接收宿主的取消令牌，长循环在每轮检查取消。注册管线的缓存契约见 [Register](Register.md)。
+
+`MakePartialCodeFixProvider` 按等价键区分类型和属性。类型批处理先在每份原始语法树中找出目标及祖先，按节点去重后用一次 `ReplaceNodes` 重写。回调修改已重写的子树，保留同级修改、注释和指令。属性仍使用原有适用性检查及批处理。Document、Project、Solution 三种范围都由工作区测试覆盖。
+
+仅对不可重复的类特性，`OwnsDeclaration` 使用首个同类型特性的语法树和跨度选定唯一输出声明。两个文件重复标注时仍由编译器报 CS0579。此规则不用于可重复注册或命令。
+
+两个包直接打包时使用 `0.0.0-local`，Core 和四档分析器的 ProductVersion 与包一致。显式 `-p:Version` 仍优先。分发前应指定唯一版本，避免本地 NuGet 缓存重用同版本旧包。

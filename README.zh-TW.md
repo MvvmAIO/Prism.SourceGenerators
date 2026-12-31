@@ -389,7 +389,7 @@ public partial class FormViewModel : BindableValidator
 | PSG0009 | 外層型別必須為 partial |
 | PSG1001 | `[DelegateCommand]` 方法簽章無效 |
 | PSG1002 | `[AsyncDelegateCommand]` 方法簽章無效 |
-| PSG1003 | 命令名稱無效或衝突 |
+| PSG1003 | 命令名稱無效或衝突（包括通知成員和屬性變更掛鉤） |
 | PSG1004 | 逾時或取消設定無效 |
 | PSG1005 | 同步命令參數不能用不可為 Null 的實值型別 |
 | PSG1006 | 同步命令的無條件約束泛型參數可能是不可為 Null 的實值型別 |
@@ -412,7 +412,7 @@ public partial class FormViewModel : BindableValidator
 | PSG5002 | 屬性宣告或語言版本不受支援 |
 | PSG5003 | 驗證需要公開 getter |
 | PSG5004 | 通知或驗證成員不相容 |
-| PSG5005 | 屬性名稱無效或衝突 |
+| PSG5005 | 屬性名稱無效或衝突（包括通知成員和屬性變更掛鉤） |
 | PSG5006 | 相依屬性名稱無效 |
 | PSG5007 | 屬性標註無法轉送 |
 | PSG6001 | `[ObservableProperty]` → `partial` (C# 13+) |

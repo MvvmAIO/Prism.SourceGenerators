@@ -74,3 +74,7 @@
 - `tests/BclCommands/Test.ps1` — 四个 Prism 8 兼容产物的异步生命周期
 - `tests/BclCommandConsumer/Test.ps1` — Prism 8 和 9 的编译、运行和别名检查
 - [CancellationTokenSource.CancelAfter(TimeSpan)](https://learn.microsoft.com/dotnet/api/system.threading.cancellationtokensource.cancelafter)
+
+## 与可观察属性共享名称空间
+
+命令属性及其存储需要避开输入成员。命令名还要避开同轮生成的通知成员和 OnXChanging、OnXChanged 钩子，冲突使用 PSG1003。没有相应生成目标的普通类仍可使用这些名称。参数观察列表的语法回退路径使用当前取消令牌。

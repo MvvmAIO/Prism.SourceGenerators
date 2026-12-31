@@ -386,7 +386,7 @@ public partial class FormViewModel : BindableValidator
 | PSG0009 | 外側の型に partial が必要です |
 | PSG1001 | `[DelegateCommand]` メソッドのシグネチャが無効です |
 | PSG1002 | `[AsyncDelegateCommand]` メソッドのシグネチャが無効です |
-| PSG1003 | コマンド名が無効または重複 |
+| PSG1003 | コマンド名が無効または重複（通知メンバーや変更フックとの競合を含む） |
 | PSG1004 | タイムアウトまたはキャンセル設定が無効 |
 | PSG1005 | 同期コマンドの引数が null 非許容の値型 |
 | PSG1006 | 同期コマンドの制約のない型引数は null 非許容の値型になり得ます |
@@ -409,7 +409,7 @@ public partial class FormViewModel : BindableValidator
 | PSG5002 | プロパティ宣言または言語バージョンが未対応 |
 | PSG5003 | 検証には public getter が必要 |
 | PSG5004 | 通知または検証メンバーが非互換 |
-| PSG5005 | プロパティ名が無効または重複 |
+| PSG5005 | プロパティ名が無効または重複（通知メンバーや変更フックとの競合を含む） |
 | PSG5006 | 依存プロパティが無効 |
 | PSG5007 | 属性を転送できません |
 | PSG6001 | フィールド付き `[ObservableProperty]` を partial property に変換することを推奨（C# 13+、Info） |

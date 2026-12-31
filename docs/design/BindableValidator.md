@@ -48,3 +48,11 @@
 ## 重入和批量通知
 
 全量验证先一次替换状态，再分发 ErrorsChanged。事件处理程序清除单项时，其余属性仍须收到通知。嵌套批次接收尚未分发的键，前一批不再发送过期通知。Core 与内联实现使用相同语义。GetErrors 返回只读集合。
+
+## 完整裁剪下的 DataAnnotations
+
+Core 基类和两种内联实现都实现 `__Internals.IValidationTarget`。接口通过 `DynamicallyAccessedMembers(PublicProperties)` 要求保留具体类型及派生类的公共属性。单属性验证在 `target.GetType()` 上获取属性并读取 Display，全对象验证将同一运行时类型传给带标注的 `PreserveProperties`。后者只建立链接器数据流，无需在每次验证时枚举属性。
+
+`ValidationSupport` 复用平台的 ValidationContext、TryValidateProperty 和 TryValidateObject，沿用每次调用独立上下文、服务、Items 和对象级规则。三个入口各自限定 IL2026 抑制，理由为上述运行时类型契约。项目没有关闭裁剪诊断。自定义规则读取非公共成员、外部资源类型或动态加载插件时需另行声明依赖。保留公共属性会增加部分发布体积。
+
+`tests/TrimValidation/Test.ps1` 在 .NET 8 和 .NET 10 执行完整裁剪并运行发布产物。反射独占的 Required 属性不可在测试代码里直接访问，否则会掩盖元数据丢失。另测自动 setter 的 Display 文本和修正后错误清除。

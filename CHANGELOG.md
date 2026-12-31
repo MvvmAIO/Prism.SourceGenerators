@@ -4,6 +4,11 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+- Preserve public validation properties during full trimming in both inline and inherited validators. Test published .NET 8 and .NET 10 apps.
+- Bind dynamic setters statically and report notification and hook name collisions through PSG1003 and PSG5005. Keep unrelated generated files when a class attribute is duplicated.
+- Merge nested type edits in Make Partial Fix All. Cache registration calls independently of diagnostic locations, track projections on Roslyn 4.12+ and propagate cancellation through syntax lookups.
+- Use `0.0.0-local` for both direct packs without an explicit version. Release builds still supply their version.
+
 ### Fixed
 
 - Keep Core and Annotations in the runtime graph when repacking libraries. Respect explicit Core references, the analyzer switch and local analyzer projects. Pack actual target paths and use the requested product version across both packages.
