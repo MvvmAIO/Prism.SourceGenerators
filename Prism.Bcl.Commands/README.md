@@ -18,7 +18,7 @@ Without this package on Prism 8, the analyzer reports **PSG3002** — `AsyncDele
 ## Installation
 
 ```xml
-<PackageReference Include="MvvmAIO.Prism.Bcl.Commands" Version="0.8.2" />
+<PackageReference Include="MvvmAIO.Prism.Bcl.Commands" Version="0.8.3" />
 ```
 
 Or:
@@ -92,9 +92,9 @@ By default only one execution can run at a time. A rejected call does not create
 ```xml
 <ItemGroup>
     <!-- Source generators + attributes -->
-    <PackageReference Include="MvvmAIO.Prism.SourceGenerators" Version="0.8.2" />
+    <PackageReference Include="MvvmAIO.Prism.SourceGenerators" Version="0.8.3" />
     <!-- Async command types for Prism 8 -->
-    <PackageReference Include="MvvmAIO.Prism.Bcl.Commands" Version="0.8.2" />
+    <PackageReference Include="MvvmAIO.Prism.Bcl.Commands" Version="0.8.3" />
     <!-- Prism framework -->
     <PackageReference Include="Prism.Core" Version="8.1.97" />
 </ItemGroup>

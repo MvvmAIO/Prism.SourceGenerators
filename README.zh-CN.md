@@ -73,7 +73,7 @@ public partial class MainViewModel : BindableBase
 
 #### 部分属性目标 (C# 13+)
 
-> 稳定 C# 13 下无初始化器的部分属性支持尚未发布。使用 NuGet 0.8.2 时请选择字段模式，或用 C# 14 编译部分属性。
+> 从 **0.8.3** 起支持稳定 C# 13 下无初始化器的部分属性。如需在 C# 13 中使用初始化器，请改用字段模式或在构造函数中初始化。
 
 稳定版 C# 13 使用生成的后备字段。有初始化器时请用 C# 14 或支持 `field` 的预览编译器，也可改在构造器赋值。
 
@@ -431,10 +431,10 @@ public partial class FormViewModel : BindableValidator
 
 ## 安装
 
-安装示例指向已发布的 0.8.2。[未发布改动](CHANGELOG.md#unreleased) 需本地构建。用新构建二次打包类库时保留主包依赖，使应用获得 Core。
+安装示例指向已发布的 0.8.3。二次打包类库时请保留主包依赖，使应用获得 Core。
 
 ```xml
-<PackageReference Include="MvvmAIO.Prism.SourceGenerators" Version="0.8.2" />
+<PackageReference Include="MvvmAIO.Prism.SourceGenerators" Version="0.8.3" />
 ```
 
 或：

@@ -73,7 +73,7 @@ public partial class MainViewModel : BindableBase
 
 #### 部分屬性目標 (C# 13+)
 
-> 穩定 C# 13 的無初始設定式部分屬性支援尚未發行。使用 NuGet 0.8.2 時請選擇欄位模式，或以 C# 14 編譯部分屬性。
+> 自 **0.8.3** 起支援穩定 C# 13 的無初始設定式部分屬性。若需在 C# 13 中使用初始設定式，請改用欄位模式或在建構函式中初始化。
 
 穩定版 C# 13 使用產生的支援欄位。初始設定式需要 C# 14 或支援 `field` 的預覽編譯器，也可在建構函式賦值。
 
@@ -431,10 +431,10 @@ public partial class FormViewModel : BindableValidator
 
 ## 安裝
 
-安裝範例指定已發行的 0.8.2。[未發行的變更](CHANGELOG.md#unreleased) 需在本機建置。重新封裝類別庫時請保留主套件相依性，讓應用程式取得 Core。
+安裝範例指定已發行的 0.8.3。重新封裝類別庫時請保留主套件相依性，讓應用程式取得 Core。
 
 ```xml
-<PackageReference Include="MvvmAIO.Prism.SourceGenerators" Version="0.8.2" />
+<PackageReference Include="MvvmAIO.Prism.SourceGenerators" Version="0.8.3" />
 ```
 
 或：
