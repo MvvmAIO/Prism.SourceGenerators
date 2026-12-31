@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.ComponentModel.DataAnnotations;
 using System.Linq;
+using Prism.SourceGenerators.__Internals;
 using System.Runtime.CompilerServices;
 
 namespace Prism.SourceGenerators;
@@ -17,7 +18,7 @@ namespace Prism.SourceGenerators;
 /// generated setters automatically call <see cref="ValidateProperty(object?, string)"/> after setting the value.
 /// </para>
 /// </summary>
-public abstract class BindableValidator : INotifyPropertyChanged, INotifyDataErrorInfo
+public abstract class BindableValidator : INotifyPropertyChanged, INotifyDataErrorInfo, IValidationTarget
 {
     /// <summary>
     /// Provides the service source and initial items for a fresh context on each validation.
@@ -46,7 +47,7 @@ public abstract class BindableValidator : INotifyPropertyChanged, INotifyDataErr
     /// </summary>
     protected BindableValidator()
     {
-        validationContext = new ValidationContext(this);
+        validationContext = ValidationSupport.CreateContext(this);
     }
 
     /// <summary>
@@ -55,7 +56,7 @@ public abstract class BindableValidator : INotifyPropertyChanged, INotifyDataErr
     /// <param name="items">A set of key/value pairs to make available to consumers.</param>
     protected BindableValidator(IDictionary<object, object?>? items)
     {
-        validationContext = new ValidationContext(this, items);
+        validationContext = ValidationSupport.CreateContext(this, items: items);
     }
 
     /// <summary>
@@ -65,7 +66,7 @@ public abstract class BindableValidator : INotifyPropertyChanged, INotifyDataErr
     /// <param name="items">A set of key/value pairs to make available to consumers.</param>
     protected BindableValidator(IServiceProvider? serviceProvider, IDictionary<object, object?>? items)
     {
-        validationContext = new ValidationContext(this, serviceProvider, items);
+        validationContext = ValidationSupport.CreateContext(this, serviceProvider, items);
     }
 
     /// <inheritdoc cref="INotifyDataErrorInfo.HasErrors"/>
@@ -152,13 +153,9 @@ public abstract class BindableValidator : INotifyPropertyChanged, INotifyDataErr
             throw new ArgumentNullException(nameof(propertyName));
         }
 
-        ValidationContext context = new(this, validationContext, validationContext.Items)
-        {
-            MemberName = propertyName,
-            DisplayName = GetDisplayNameForProperty(propertyName),
-        };
+        ValidationContext context = ValidationSupport.CreateContext(this, validationContext, validationContext.Items);
         List<ValidationResult> propertyErrors = new();
-        if (Validator.TryValidateProperty(value, context, propertyErrors))
+        if (ValidationSupport.ValidateProperty(this, value, propertyName, context, propertyErrors))
         {
             ClearErrors(propertyName);
             return;
@@ -175,8 +172,8 @@ public abstract class BindableValidator : INotifyPropertyChanged, INotifyDataErr
     public void ValidateAllProperties()
     {
         List<ValidationResult> validationResults = new();
-        ValidationContext context = new(this, validationContext, validationContext.Items);
-        Validator.TryValidateObject(this, context, validationResults, validateAllProperties: true);
+        ValidationContext context = ValidationSupport.CreateContext(this, validationContext, validationContext.Items);
+        ValidationSupport.ValidateObject(this, context, validationResults);
 
         Dictionary<string, List<ValidationResult>> next = new();
         foreach (ValidationResult result in validationResults)
@@ -265,25 +262,5 @@ public abstract class BindableValidator : INotifyPropertyChanged, INotifyDataErr
         ErrorsChanged?.Invoke(this, new DataErrorsChangedEventArgs(propertyName));
         if (revision == batch)
             RaisePropertyChanged(nameof(HasErrors));
-    }
-
-    /// <summary>
-    /// Gets the display name for a property to use in the <see cref="ValidationContext"/>.
-    /// </summary>
-    private string GetDisplayNameForProperty(string propertyName)
-    {
-        Type type = GetType();
-
-        System.Reflection.PropertyInfo? propertyInfo = type.GetProperty(propertyName);
-        if (propertyInfo is not null)
-        {
-            DisplayAttribute? displayAttribute = (DisplayAttribute?)Attribute.GetCustomAttribute(propertyInfo, typeof(DisplayAttribute));
-            if (displayAttribute is not null)
-            {
-                return displayAttribute.GetName() ?? propertyName;
-            }
-        }
-
-        return propertyName;
     }
 }

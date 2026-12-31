@@ -44,6 +44,32 @@ var references = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
     .Select(path => MetadataReference.CreateFromFile(path))
     .ToArray();
 
+Run("DynamicField", """
+    [BindableBase] public partial class Vm
+    {
+        [ObservableProperty] private dynamic _item;
+        private int changes;
+        partial void OnItemChanged(dynamic value) => changes++;
+        public static bool Run()
+        {
+            var vm = new Vm();
+            vm.Item = 1;
+            vm.Item = 1;
+            vm.Item = 2;
+            return vm.changes == 2 && object.Equals((object)vm.Item, 2);
+        }
+    }
+    """, execute: true);
+
+Run("ReservedNames", """
+    [BindableBase] public partial class Vm
+    {
+        [ObservableProperty] private int _setProperty;
+        [ObservableProperty] private int _count;
+        [DelegateCommand(CommandName = "OnCountChanged")] private void Go() { }
+    }
+    """, expected: ["PSG5005", "PSG1003"]);
+
 Run("RequiredOptions", """
     [RegisterForNavigation(ViewModelType = typeof(Vm))] public class View { }
     [RegisterDialog(ViewModelType = typeof(DialogVm))] public class Dialog { }

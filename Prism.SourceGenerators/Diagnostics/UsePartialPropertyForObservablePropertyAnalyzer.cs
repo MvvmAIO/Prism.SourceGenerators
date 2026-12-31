@@ -49,12 +49,12 @@ public sealed class UsePartialPropertyForObservablePropertyAnalyzer : Diagnostic
             }
 
             INamedTypeSymbol containingType = field.ContainingType;
-            if (!IsPartialHierarchy(containingType))
+            if (!IsPartialHierarchy(containingType, context.CancellationToken))
             {
                 continue;
             }
 
-            if (!CanConvert(semanticModel.Compilation, variable, field))
+            if (!CanConvert(semanticModel.Compilation, variable, field, context.CancellationToken))
             {
                 continue;
             }
@@ -69,12 +69,12 @@ public sealed class UsePartialPropertyForObservablePropertyAnalyzer : Diagnostic
     private static bool HasAttribute(ISymbol symbol, string attributeName) =>
         symbol.GetAttributes().Any(attr => attr.AttributeClass?.ToDisplayString() == attributeName);
 
-    private static bool IsPartialHierarchy(INamedTypeSymbol type)
+    private static bool IsPartialHierarchy(INamedTypeSymbol type, System.Threading.CancellationToken token)
     {
         for (var current = type; current != null; current = current.ContainingType)
         {
             foreach (var reference in current.DeclaringSyntaxReferences)
-                if (reference.GetSyntax() is TypeDeclarationSyntax syntax && !syntax.Modifiers.Any(SyntaxKind.PartialKeyword))
+                if (reference.GetSyntax(token) is TypeDeclarationSyntax syntax && !syntax.Modifiers.Any(SyntaxKind.PartialKeyword))
                     return false;
         }
         return true;
@@ -89,7 +89,8 @@ public sealed class UsePartialPropertyForObservablePropertyAnalyzer : Diagnostic
 #endif
     }
 
-    internal static bool CanConvert(Compilation compilation, VariableDeclaratorSyntax variable, IFieldSymbol field)
+    internal static bool CanConvert(Compilation compilation, VariableDeclaratorSyntax variable, IFieldSymbol field,
+        System.Threading.CancellationToken token)
     {
         if (!SupportsPartialPropertyObservableProperty(compilation) ||
             field.DeclaredAccessibility != Accessibility.Private || field.IsStatic || field.IsVolatile ||
@@ -100,6 +101,8 @@ public sealed class UsePartialPropertyForObservablePropertyAnalyzer : Diagnostic
 
         string name = NamingHelpers.GetPropertyNameFromField(field.Name);
         if (!SyntaxFacts.IsValidIdentifier(name) || field.Name == name || field.ContainingType.Name == name ||
+            ObservablePropertyGenerator.ConflictsWithGeneratedMember(field.ContainingType, name, token) ||
+            ObservablePropertyGenerator.BlocksHook(field.ContainingType, name) ||
             field.ContainingType.GetMembers().OfType<IFieldSymbol>().Any(other =>
                 !SymbolEqualityComparer.Default.Equals(field, other) && !other.IsImplicitlyDeclared &&
                 other.Name.Length > 0 && NamingHelpers.GetPropertyNameFromField(other.Name) == name &&

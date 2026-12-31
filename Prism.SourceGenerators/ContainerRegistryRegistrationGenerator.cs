@@ -10,6 +10,7 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Prism.SourceGenerators.Diagnostics;
 using Prism.SourceGenerators.Extensions;
 using Prism.SourceGenerators.Models;
+using Prism.SourceGenerators.Helpers;
 
 namespace Prism.SourceGenerators;
 
@@ -91,25 +92,81 @@ public sealed class ContainerRegistryRegistrationGenerator : IIncrementalGenerat
 
     public void Initialize(IncrementalGeneratorInitializationContext context)
     {
-        var combined = CreateAttributeProvider(context, AttributeMetadataNames[0]).Collect();
-        for (int i = 1; i < AttributeMetadataNames.Length; i++)
+        // A registration's location belongs to diagnostics only. Cross the value-equality
+        // boundary before collecting, so trivia never invalidates the global key index.
+        var inputs = AttributeMetadataNames.Select(name => CreateAttributeProvider(context, name)).ToArray();
+        var batches = inputs.Select(static input => input
+            .Where(static row => row.Call is not null)
+            .Select(static (row, _) => row.Call!)
+            .Track("Prism.Registration.Call")
+            .Collect()).ToArray();
+        var calls = batches[0];
+        for (int i = 1; i < batches.Length; i++)
         {
-            combined = combined
-                .Combine(CreateAttributeProvider(context, AttributeMetadataNames[i]).Collect())
-                .Select(static (pair, _) => pair.Left.AddRange(pair.Right));
+            calls = calls.Combine(batches[i]).Select(static (pair, token) =>
+            {
+                token.ThrowIfCancellationRequested();
+                return pair.Right.IsEmpty ? pair.Left : pair.Left.AddRange(pair.Right);
+            });
         }
 
-        var module = context.CompilationProvider.Select(static (compilation, _) => (
-            Name: EncodeModuleName(compilation.AssemblyName ?? "Assembly"),
-            HasImportedRegistrations: compilation.SourceModule.ReferencedAssemblySymbols.Any(
-                static a => a.GetTypeByMetadataName("Prism.SourceGenerators.PrismRegistrationExtensions") is not null)));
-
-        context.RegisterSourceOutput(combined.Combine(module), static (spc, input) =>
+        var ordered = calls.Select(static (items, token) =>
         {
-            if (!input.Left.IsDefaultOrEmpty)
+            token.ThrowIfCancellationRequested();
+            return items.OrderBy(static item => item.SortGroup)
+                .ThenBy(static item => item.Text, StringComparer.Ordinal).ToImmutableArray().AsEquatableArray();
+        }).Track("Prism.Registration.Ordered");
+
+        var duplicates = ordered.Select(static (items, token) =>
+        {
+            var keys = new HashSet<(string, string?)>();
+            var repeated = ImmutableHashSet.CreateBuilder<(string, string?)>();
+            foreach (var item in items)
             {
-                Emit(spc, input.Left, input.Right.Name, input.Right.HasImportedRegistrations);
+                token.ThrowIfCancellationRequested();
+                if (item.Key is { } key && !keys.Add(key))
+                    repeated.Add(key);
             }
+            return repeated.ToImmutable();
+        }).WithComparer(new KeySetComparer()).Track("Prism.Registration.DuplicateKeys");
+
+        foreach (var input in inputs)
+        {
+            context.RegisterSourceOutput(input.Where(static row => row.Error is not null),
+                static (spc, row) => spc.ReportDiagnostic(row.Error!.ToDiagnostic()));
+            var conflicts = input.Where(static row => row.Call?.Key is not null)
+                .Combine(duplicates)
+                .Where(static pair => pair.Right.Contains(pair.Left.Call!.Key!.Value))
+                .Select(static (pair, _) => pair.Left)
+                .Track("Prism.Registration.Conflict");
+            context.RegisterSourceOutput(conflicts, static (spc, row) =>
+            {
+                var key = row.Call!.Key!.Value;
+                spc.ReportDiagnostic(Diagnostic.Create(DuplicateKey, row.Origin, key.Method, key.Name ?? "<default>"));
+            });
+        }
+
+        var module = context.CompilationProvider.Select(static (compilation, token) =>
+        {
+            bool imported = false;
+            foreach (var assembly in compilation.SourceModule.ReferencedAssemblySymbols)
+            {
+                token.ThrowIfCancellationRequested();
+                if (assembly.GetTypeByMetadataName("Prism.SourceGenerators.PrismRegistrationExtensions") is not null)
+                {
+                    imported = true;
+                    break;
+                }
+            }
+            return (Name: EncodeModuleName(compilation.AssemblyName ?? "Assembly"), Imported: imported);
+        }).Track("Prism.Registration.Module");
+
+        // Even a duplicate-only module exposes an empty extension for callers.
+        var output = ordered.Combine(duplicates).Combine(module).Track("Prism.Registration.Emit");
+        context.RegisterSourceOutput(output, static (spc, input) =>
+        {
+            if (!input.Left.Left.IsEmpty)
+                Emit(spc, input.Left.Left, input.Left.Right, input.Right.Name, input.Right.Imported);
         });
     }
 
@@ -222,9 +279,9 @@ public sealed class ContainerRegistryRegistrationGenerator : IIncrementalGenerat
             string? key = window ? name : name ?? implementation.Name;
             string typeArguments = window ? type : $"{type}, {TypeFq(other!)}";
             string call = $"containerRegistry.{method}<{typeArguments}>({Literal(key)});";
-            return new Registration(navigation ? SortNavigation : SortDialog, call,
+            return new Registration(new RegistrationCall(navigation ? SortNavigation : SortDialog, call,
                 // Prism uses the same object/name mapping for navigation and dialog views.
-                Key: (window ? "dialog window" : "view", key), Origin: origin.GetLocation());
+                Key: (window ? "dialog window" : "view", key)), origin.GetLocation());
         }
 
         if (other is not null && !IsAssignable(compilation, implementation, other))
@@ -261,7 +318,7 @@ public sealed class ContainerRegistryRegistrationGenerator : IIncrementalGenerat
         string? check = NamedValue(attribute, "IfNotRegistered") is true
             ? $"typeof({service})" + (name is null ? "" : $", {Literal(name)}")
             : null;
-        return new Registration(order, statement, check);
+        return new Registration(new RegistrationCall(order, statement, check));
     }
 
     private static bool IsUsable(ITypeSymbol type, Compilation compilation, CancellationToken token)
@@ -371,38 +428,9 @@ public sealed class ContainerRegistryRegistrationGenerator : IIncrementalGenerat
         return result.ToString();
     }
 
-    private static void Emit(SourceProductionContext context, ImmutableArray<Registration> items,
-        string moduleName, bool hasImportedRegistrations)
+    private static void Emit(SourceProductionContext context, EquatableArray<RegistrationCall> items,
+        ImmutableHashSet<(string, string?)> duplicates, string moduleName, bool hasImportedRegistrations)
     {
-        var keys = new HashSet<(string, string?)>();
-        var duplicates = new HashSet<(string, string?)>();
-        // An ordered collection provides cancellation points between individual insertions.
-        var ordered = new SortedDictionary<string, List<Registration>>(StringComparer.Ordinal);
-        foreach (var item in items)
-        {
-            context.CancellationToken.ThrowIfCancellationRequested();
-            if (item.Error is not null)
-            {
-                context.ReportDiagnostic(item.Error.ToDiagnostic());
-                continue;
-            }
-            if (item.Key is { } key && !keys.Add(key))
-            {
-                duplicates.Add(key);
-            }
-            string sortKey = (char)item.SortGroup + item.Text;
-            if (!ordered.TryGetValue(sortKey, out var group))
-            {
-                ordered.Add(sortKey, group = new List<Registration>());
-            }
-            group.Add(item);
-        }
-
-        if (ordered.Count == 0)
-        {
-            return;
-        }
-
         var sb = new StringBuilder();
         sb.AppendLine("// <auto-generated/>");
         sb.AppendLine("using global::Prism.Ioc;");
@@ -417,27 +445,21 @@ public sealed class ContainerRegistryRegistrationGenerator : IIncrementalGenerat
         sb.AppendLine("    {");
         sb.AppendLine("        public static void RegisterGeneratedTypes(global::Prism.Ioc.IContainerRegistry containerRegistry)");
         sb.AppendLine("        {");
-        foreach (var group in ordered.Values)
+        foreach (var item in items)
         {
-            foreach (var item in group)
+            context.CancellationToken.ThrowIfCancellationRequested();
+            if (item.Key is { } key && duplicates.Contains(key))
+                continue;
+            if (item.Check is not null)
             {
-                context.CancellationToken.ThrowIfCancellationRequested();
-                if (item.Key is { } key && duplicates.Contains(key))
-                {
-                    context.ReportDiagnostic(Diagnostic.Create(DuplicateKey, item.Origin, key.Method, key.Name ?? "<default>"));
-                    continue;
-                }
-                if (item.Check is not null)
-                {
-                    sb.AppendLine($"            if (!containerRegistry.IsRegistered({item.Check}))");
-                    sb.AppendLine("            {");
-                    sb.AppendLine($"                {item.Text}");
-                    sb.AppendLine("            }");
-                }
-                else
-                {
-                    sb.AppendLine($"            {item.Text}");
-                }
+                sb.AppendLine($"            if (!containerRegistry.IsRegistered({item.Check}))");
+                sb.AppendLine("            {");
+                sb.AppendLine($"                {item.Text}");
+                sb.AppendLine("            }");
+            }
+            else
+            {
+                sb.AppendLine($"            {item.Text}");
             }
         }
         sb.AppendLine("        }");
@@ -455,11 +477,22 @@ public sealed class ContainerRegistryRegistrationGenerator : IIncrementalGenerat
         context.AddSource("PrismRegistrationExtensions.g.cs", sb.ToString());
     }
 
-    private sealed record Registration(
-        byte SortGroup = 0,
-        string Text = "",
-        string? Check = null,
-        (string Method, string? Name)? Key = null,
-        Location? Origin = null,
-        DiagnosticInfo? Error = null);
+    private sealed class KeySetComparer : IEqualityComparer<ImmutableHashSet<(string, string?)>>
+    {
+        public bool Equals(ImmutableHashSet<(string, string?)>? x, ImmutableHashSet<(string, string?)>? y) =>
+            ReferenceEquals(x, y) || x is not null && y is not null && x.SetEquals(y);
+
+        public int GetHashCode(ImmutableHashSet<(string, string?)> keys)
+        {
+            int hash = 0;
+            foreach (var key in keys)
+                hash ^= key.GetHashCode();
+            return hash;
+        }
+    }
+
+    private sealed record RegistrationCall(byte SortGroup, string Text, string? Check = null,
+        (string Method, string? Name)? Key = null);
+
+    private sealed record Registration(RegistrationCall? Call = null, Location? Origin = null, DiagnosticInfo? Error = null);
 }

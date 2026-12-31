@@ -26,7 +26,8 @@ public sealed class PropertyChangingGenerator : IIncrementalGenerator
                 .ForAttributeWithMetadataName(
                     BindableBaseMetadataExtractor.BindableBaseAttributeMetadataName,
                     static (node, _) => node is ClassDeclarationSyntax || node.IsKind(SyntaxKind.RecordDeclaration),
-                    static (ctx, token) => BindableBaseMetadataExtractor.ExtractGenerationInfo(ctx, token));
+                    static (ctx, token) => BindableBaseMetadataExtractor.ExtractGenerationInfo(ctx, token))
+                .Track("Prism.PropertyChanging.Bindable");
 
         context.RegisterSourceOutput(
             bindableInfos.Where(static item =>
@@ -43,7 +44,8 @@ public sealed class PropertyChangingGenerator : IIncrementalGenerator
         var candidates = context.SyntaxProvider.ForAttributeWithMetadataName(
             ObservablePropertyAttributeName,
             static (node, _) => node is VariableDeclaratorSyntax or PropertyDeclarationSyntax,
-            static (ctx, token) => ExtractObservableChanging(ctx, token));
+            static (ctx, token) => ExtractObservableChanging(ctx, token))
+                .Track("Prism.PropertyChanging.Observable");
 
         context.RegisterSourceOutput(candidates.Where(static item => item is not null),
             static (spc, candidate) =>

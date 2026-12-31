@@ -22,7 +22,8 @@ public sealed class BindableValidatorGenerator : IIncrementalGenerator
                 .ForAttributeWithMetadataName(
                     BindableValidatorMetadataExtractor.BindableValidatorAttributeMetadataName,
                     static (node, _) => node is ClassDeclarationSyntax || node.IsKind(SyntaxKind.RecordDeclaration),
-                    static (ctx, token) => BindableValidatorMetadataExtractor.ExtractGenerationInfo(ctx, token));
+                    static (ctx, token) => BindableValidatorMetadataExtractor.ExtractGenerationInfo(ctx, token))
+                .Track("Prism.BindableValidator.Model");
 
         context.RegisterSourceOutput(
             classInfos.Where(static item => !item.Errors.IsEmpty),

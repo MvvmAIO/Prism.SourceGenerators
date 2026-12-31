@@ -5,6 +5,7 @@ using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Prism.SourceGenerators.Diagnostics;
 using Prism.SourceGenerators.Helpers;
+using Prism.SourceGenerators.Extensions;
 using Prism.SourceGenerators.Models;
 
 namespace Prism.SourceGenerators;
@@ -21,10 +22,12 @@ internal static class NavigationAwareMetadataExtractor
         {
             return new Result<NavigationAwareGenerationInfo>(default!, ImmutableArray<DiagnosticInfo>.Empty);
         }
+        if (!AttributeDataExtensions.OwnsDeclaration(context, token))
+            return new(default!, ImmutableArray<DiagnosticInfo>.Empty);
 
         Compilation compilation = context.SemanticModel.Compilation;
         string? regionsNamespace = PrismRegionsModel.ResolveRegionsNamespace(compilation);
-        ImmutableArray<DiagnosticInfo> diagnostics = ValidatePartial(classSymbol);
+        ImmutableArray<DiagnosticInfo> diagnostics = ValidatePartial(classSymbol, token);
 
         (EquatableArray<ParameterBindingInfo> bindings, ImmutableArray<DiagnosticInfo> bindingDiagnostics) =
             ParameterBinding.Extract(classSymbol, ParameterBindingKind.Navigation, compilation, token);
@@ -43,12 +46,12 @@ internal static class NavigationAwareMetadataExtractor
                 compilation.GetTypeByMetadataName(regionsNamespace + ".INavigationAware") is not null
                     ? "INavigationAware" : "IRegionAware",
                 ResolveHook(classSymbol, "IsNavigationTargetCore",
-                    compilation.GetTypeByMetadataName(regionsNamespace + ".NavigationContext")),
+                    compilation.GetTypeByMetadataName(regionsNamespace + ".NavigationContext"), token),
                 bindings),
             allDiagnostics);
     }
 
-    internal static DecisionHook ResolveHook(INamedTypeSymbol type, string name, INamedTypeSymbol? argument)
+    internal static DecisionHook ResolveHook(INamedTypeSymbol type, string name, INamedTypeSymbol? argument, System.Threading.CancellationToken token)
     {
         foreach (var method in type.GetMembers(name).OfType<IMethodSymbol>())
         {
@@ -60,7 +63,7 @@ internal static class NavigationAwareMetadataExtractor
                 continue;
             }
             if (method.PartialImplementationPart is not null ||
-                !method.DeclaringSyntaxReferences.Any(r => r.GetSyntax() is MethodDeclarationSyntax syntax &&
+                !method.DeclaringSyntaxReferences.Any(r => r.GetSyntax(token) is MethodDeclarationSyntax syntax &&
                     syntax.Modifiers.Any(SyntaxKind.PartialKeyword)))
             {
                 return DecisionHook.Existing;
@@ -70,10 +73,10 @@ internal static class NavigationAwareMetadataExtractor
         return DecisionHook.Default;
     }
 
-    private static ImmutableArray<DiagnosticInfo> ValidatePartial(INamedTypeSymbol classSymbol)
+    private static ImmutableArray<DiagnosticInfo> ValidatePartial(INamedTypeSymbol classSymbol, System.Threading.CancellationToken token)
     {
         bool isPartial = classSymbol.DeclaringSyntaxReferences
-            .Select(reference => reference.GetSyntax())
+            .Select(reference => reference.GetSyntax(token))
             .OfType<TypeDeclarationSyntax>()
             .Any(syntax => syntax.Modifiers.Any(Microsoft.CodeAnalysis.CSharp.SyntaxKind.PartialKeyword));
 

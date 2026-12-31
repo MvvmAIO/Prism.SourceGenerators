@@ -28,10 +28,10 @@ internal static class BindableValidatorSyntax
             BindableValidatorEmitMode.InheritBindableValidator => CreateInherit(info.Hierarchy),
             BindableValidatorEmitMode.InlineFull => info.Hierarchy.GetCompilationUnit(
                 BindableBaseSyntax.SelectMembers(notifications.Value, info.Changed).AddRange(validation.Value),
-                CreateInterfaceBaseList(inpc: true, indei: true)),
+                CreateInterfaceBaseList(inpc: true)),
             BindableValidatorEmitMode.InlineValidationOnly => info.Hierarchy.GetCompilationUnit(
                 validation.Value,
-                CreateInterfaceBaseList(inpc: false, indei: true)),
+                CreateInterfaceBaseList(inpc: false)),
             _ => throw new ArgumentOutOfRangeException(nameof(info)),
         };
     }
@@ -45,28 +45,14 @@ internal static class BindableValidatorSyntax
         return hierarchy.GetCompilationUnit(ImmutableArray<MemberDeclarationSyntax>.Empty, baseList);
     }
 
-    private static BaseListSyntax CreateInterfaceBaseList(bool inpc, bool indei)
+    private static BaseListSyntax CreateInterfaceBaseList(bool inpc)
     {
-        if (inpc && indei)
-        {
-            return BaseList(
-                SeparatedList<BaseTypeSyntax>(
-                    new SyntaxNodeOrToken[]
-                    {
-                        SimpleBaseType(ParseTypeName("global::System.ComponentModel.INotifyPropertyChanged")),
-                        Token(SyntaxKind.CommaToken),
-                        SimpleBaseType(ParseTypeName("global::System.ComponentModel.INotifyDataErrorInfo")),
-                    }));
-        }
-
-        if (indei)
-        {
-            return BaseList(
-                SingletonSeparatedList<BaseTypeSyntax>(
-                    SimpleBaseType(ParseTypeName("global::System.ComponentModel.INotifyDataErrorInfo"))));
-        }
-
-        throw new ArgumentException("At least one interface must be requested.");
+        var interfaces = BaseList();
+        if (inpc)
+            interfaces = interfaces.AddTypes(SimpleBaseType(ParseTypeName("global::System.ComponentModel.INotifyPropertyChanged")));
+        return interfaces.AddTypes(
+            SimpleBaseType(ParseTypeName("global::System.ComponentModel.INotifyDataErrorInfo")),
+            SimpleBaseType(ParseTypeName("global::Prism.SourceGenerators.__Internals.IValidationTarget")));
     }
 
     private static ImmutableArray<MemberDeclarationSyntax> ParseNotificationMembers(string nullable) =>
@@ -123,7 +109,7 @@ internal static class BindableValidatorSyntax
             private global::System.Collections.Generic.HashSet<string>{{nullable}} __psg_pendingErrorNotifications;
 
             private global::System.ComponentModel.DataAnnotations.ValidationContext __psg_ValidationContext =>
-                new global::System.ComponentModel.DataAnnotations.ValidationContext(this);
+                global::Prism.SourceGenerators.__Internals.ValidationSupport.CreateContext(this);
 
             /// <inheritdoc cref="global::System.ComponentModel.INotifyDataErrorInfo.ErrorsChanged"/>
             public event global::System.EventHandler<global::System.ComponentModel.DataErrorsChangedEventArgs>{{nullable}} ErrorsChanged;
@@ -150,16 +136,8 @@ internal static class BindableValidatorSyntax
                 if (propertyName is null)
                     throw new global::System.ArgumentNullException(nameof(propertyName));
 
-                var context = __psg_ValidationContext;
-                context.MemberName = propertyName;
-                var property = GetType().GetProperty(propertyName);
-                var display = property is null ? null : global::System.Attribute.GetCustomAttribute(
-                    property, typeof(global::System.ComponentModel.DataAnnotations.DisplayAttribute))
-                    as global::System.ComponentModel.DataAnnotations.DisplayAttribute;
-                context.DisplayName = display?.GetName() ?? propertyName;
-
                 var errors = new global::System.Collections.Generic.List<global::System.ComponentModel.DataAnnotations.ValidationResult>();
-                if (global::System.ComponentModel.DataAnnotations.Validator.TryValidateProperty(value, context, errors))
+                if (global::Prism.SourceGenerators.__Internals.ValidationSupport.ValidateProperty(this, value, propertyName, __psg_ValidationContext, errors))
                 {
                     ClearErrors(propertyName);
                     return;
@@ -172,7 +150,7 @@ internal static class BindableValidatorSyntax
             public void ValidateAllProperties()
             {
                 var results = new global::System.Collections.Generic.List<global::System.ComponentModel.DataAnnotations.ValidationResult>();
-                global::System.ComponentModel.DataAnnotations.Validator.TryValidateObject(this, __psg_ValidationContext, results, true);
+                global::Prism.SourceGenerators.__Internals.ValidationSupport.ValidateObject(this, __psg_ValidationContext, results);
                 var next = new global::System.Collections.Generic.Dictionary<string, global::System.Collections.Generic.List<global::System.ComponentModel.DataAnnotations.ValidationResult>>();
                 foreach (var result in results)
                 {

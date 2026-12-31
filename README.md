@@ -391,7 +391,7 @@ public partial class FormViewModel : BindableValidator
 | PSG0009 | Containing type must be partial |
 | PSG1001 | Method signature is invalid for `[DelegateCommand]` |
 | PSG1002 | Method signature is invalid for `[AsyncDelegateCommand]` |
-| PSG1003 | Invalid or conflicting command name |
+| PSG1003 | Invalid or conflicting command name (including notification members and change hooks) |
 | PSG1004 | Invalid timeout or cancellation settings |
 | PSG1005 | Synchronous command parameter is a non-nullable value type |
 | PSG1006 | An unconstrained synchronous command argument can be a non-nullable value type |
@@ -414,7 +414,7 @@ public partial class FormViewModel : BindableValidator
 | PSG5002 | Unsupported property shape or language version |
 | PSG5003 | Validation requires a public getter |
 | PSG5004 | Incompatible notification or validation member |
-| PSG5005 | Invalid or conflicting property name |
+| PSG5005 | Invalid or conflicting property name (including notification members and change hooks) |
 | PSG5006 | Invalid dependent property |
 | PSG5007 | Attribute cannot be forwarded |
 | PSG6001 | `[ObservableProperty]` → `partial` (C# 13+) |

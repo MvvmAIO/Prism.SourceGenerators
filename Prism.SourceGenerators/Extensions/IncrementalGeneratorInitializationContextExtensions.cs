@@ -18,6 +18,25 @@ namespace Prism.SourceGenerators.Extensions;
 /// </summary>
 internal static class IncrementalGeneratorInitializationContextExtensions
 {
+    // Tracking is diagnostic-only. Keep the provider unchanged on hosts without this API.
+    public static IncrementalValuesProvider<T> Track<T>(this IncrementalValuesProvider<T> source, string name)
+    {
+#if ROSLYN_4_12_0_OR_GREATER
+        return source.WithTrackingName(name);
+#else
+        return source;
+#endif
+    }
+
+    public static IncrementalValueProvider<T> Track<T>(this IncrementalValueProvider<T> source, string name)
+    {
+#if ROSLYN_4_12_0_OR_GREATER
+        return source.WithTrackingName(name);
+#else
+        return source;
+#endif
+    }
+
     /// <inheritdoc cref="SyntaxValueProvider.ForAttributeWithMetadataName"/>
     public static IncrementalValuesProvider<T> ForAttributeWithMetadataNameAndOptions<T>(
         this IncrementalGeneratorInitializationContext context,

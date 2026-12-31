@@ -101,6 +101,7 @@ jobs:
         ./tests/BclCommands/Test.ps1
         ./tests/BclCommandConsumer/Test.ps1
         ./tests/PrismContracts/verify.ps1
+        ./tests/TrimValidation/Test.ps1
     - name: Test package delivery from a fresh local feed
       shell: pwsh
       run: |
@@ -114,6 +115,12 @@ jobs:
         ./tests/PackageConsumption/CheckAssets.ps1 -Feed $feed -Version $version
         ./tests/PackageConsumption/Test.ps1 -Feed $feed -Version $version -Work $work
         ./tests/PackageConsumption/BuildMatrix.ps1 -Work $work -Version $version
+        # Verify direct packs independently of the explicit CI version.
+        dotnet pack Prism.SourceGenerators.Package -c Release -o $feed
+        if ($LASTEXITCODE) { throw 'Unversioned analyzer pack failed' }
+        dotnet pack Prism.Bcl.Commands -c Release -o $feed
+        if ($LASTEXITCODE) { throw 'Unversioned Bcl pack failed' }
+        ./tests/PackageConsumption/CheckAssets.ps1 -Feed $feed -Version 0.0.0-local
 
   # Publish the last successful master run only. No PR build receives write access.
   badge:

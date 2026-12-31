@@ -5,6 +5,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Prism.SourceGenerators.Diagnostics;
+using Prism.SourceGenerators.Extensions;
 using Prism.SourceGenerators.Models;
 
 namespace Prism.SourceGenerators;
@@ -21,6 +22,8 @@ internal static class BindableBaseMetadataExtractor
         CancellationToken token)
     {
         INamedTypeSymbol classSymbol = (INamedTypeSymbol)context.TargetSymbol;
+        if (!AttributeDataExtensions.OwnsDeclaration(context, token))
+            return new(default!, ImmutableArray<DiagnosticInfo>.Empty);
 
         bool isPartial = classSymbol.DeclaringSyntaxReferences
             .Select(r => r.GetSyntax(token))

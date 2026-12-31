@@ -59,7 +59,8 @@ public sealed class ObservablePropertyGenerator : IIncrementalGenerator
                             }
                         }
                     },
-                    static (context, token) => ExtractFieldInfo(context, token));
+                    static (context, token) => ExtractFieldInfo(context, token))
+                .Track("Prism.ObservableProperty.Field");
 
         RegisterDiagnosticsAndSource(context, fieldInfos);
 
@@ -72,7 +73,8 @@ public sealed class ObservablePropertyGenerator : IIncrementalGenerator
                     {
                         Parent: ClassDeclarationSyntax or RecordDeclarationSyntax
                     },
-                    static (context, token) => ExtractPropertyInfo(context, token));
+                    static (context, token) => ExtractPropertyInfo(context, token))
+                .Track("Prism.ObservableProperty.Partial");
 
         RegisterDiagnosticsAndSource(context, propertyInfos);
     }
@@ -148,11 +150,12 @@ public sealed class ObservablePropertyGenerator : IIncrementalGenerator
         Accessibility generatedPropertyAccessibility = ReadPropertyAccessFromObservablePropertyAttribute(context.Attributes[0]);
 
         bool notifyDataErrorInfo = ShouldValidate(
-            fieldSymbol, generatedPropertyAccessibility, context.SemanticModel.Compilation, diagnostics);
+            fieldSymbol, generatedPropertyAccessibility, context.SemanticModel.Compilation, diagnostics, token);
 
         return new Result<PropertyGenerationInfo>(
             new PropertyGenerationInfo(hierarchy, storage, null, propertyName, fieldType,
-                GetAccessModifierString(generatedPropertyAccessibility), "get", "set", notifyProps, notifyCommands, forwardedAttributes, notifyDataErrorInfo),
+                GetAccessModifierString(generatedPropertyAccessibility), "get", "set", notifyProps, notifyCommands, forwardedAttributes, notifyDataErrorInfo,
+                fieldSymbol.Type.TypeKind == TypeKind.Dynamic),
             diagnostics.ToImmutable());
     }
 
@@ -197,6 +200,9 @@ public sealed class ObservablePropertyGenerator : IIncrementalGenerator
         bool supportsField = compilation.SupportsFieldKeyword();
         if (UnsupportedShape(propertySymbol, propertySyntax, supportsField, out var location) is { } reason)
             return InvalidProperty(location, reason);
+        if (BlocksHook(containingType, propertyName) || ConflictsWithGeneratedMember(containingType, propertyName, token))
+            return new(default!, ImmutableArray.Create(DiagnosticInfo.Create(
+                ObservableDiagnostics.InvalidName, propertySymbol, propertyName, propertyName)));
         var accessors = propertySyntax.AccessorList!;
         string modifiers = string.Join(" ", propertySyntax.Modifiers.Select(static m => m.Text));
         string getter = AccessorSignature(accessors.Accessors.First(static a => a.IsKind(SyntaxKind.GetAccessorDeclaration)));
@@ -221,12 +227,13 @@ public sealed class ObservablePropertyGenerator : IIncrementalGenerator
         var storageAttributes = supportsField ? ImmutableArray<string>.Empty : CollectForwardedAttributes(
             propertySyntax.AttributeLists, AttributeTargets.Field, context.SemanticModel, token, diagnostics);
         bool notifyDataErrorInfo = ShouldValidate(
-            propertySymbol, propertySymbol.GetMethod!.DeclaredAccessibility, context.SemanticModel.Compilation, diagnostics);
+            propertySymbol, propertySymbol.GetMethod!.DeclaredAccessibility, context.SemanticModel.Compilation, diagnostics, token);
 
         return new Result<PropertyGenerationInfo>(
             new PropertyGenerationInfo(hierarchy, supportsField ? "field" : "this." + generatedField,
                 generatedField, propertyName, fieldType, modifiers, getter, setter, notifyProps, notifyCommands,
-                storageAttributes, notifyDataErrorInfo),
+                storageAttributes, notifyDataErrorInfo,
+                propertySymbol.Type.TypeKind == TypeKind.Dynamic),
             diagnostics.ToImmutable());
     }
 
@@ -252,7 +259,7 @@ public sealed class ObservablePropertyGenerator : IIncrementalGenerator
         var diagnostics = ImmutableArray.CreateBuilder<DiagnosticInfo>();
         if (!ValidateHelpers(member, type, compilation, diagnostics, token))
             return false;
-        ShouldValidate(member, getter, compilation, diagnostics);
+        ShouldValidate(member, getter, compilation, diagnostics, token);
         return !diagnostics.Any(static d => d.Descriptor.DefaultSeverity == DiagnosticSeverity.Error);
     }
 
@@ -265,12 +272,53 @@ public sealed class ObservablePropertyGenerator : IIncrementalGenerator
 
     private static bool HasValidName(IFieldSymbol field, string name, System.Threading.CancellationToken token) =>
         SyntaxFacts.IsValidIdentifier(name) && name != field.ContainingType.Name
-        && field.ContainingType.GetMembers(name).IsEmpty && !ConflictsWithOtherField(field, name, token);
+        && field.ContainingType.GetMembers(name).IsEmpty && !ConflictsWithOtherField(field, name, token)
+        && !ConflictsWithGeneratedMember(field.ContainingType, name, token)
+        && !BlocksHook(field.ContainingType, name);
+
+    internal static bool BlocksHook(INamedTypeSymbol type, string name) =>
+        type.GetMembers("On" + name + "Changed").Any(static m => m is not IMethodSymbol)
+        || type.GetMembers("On" + name + "Changing").Any(static m => m is not IMethodSymbol);
+
+    // A method overload can coexist with a hook. A generated property cannot.
+    internal static bool ConflictsWithGeneratedMember(INamedTypeSymbol type, string name,
+        System.Threading.CancellationToken token)
+    {
+        if (name is "PropertyChanged" or "RaisePropertyChanged" or "OnPropertyChanged" or "SetProperty")
+            return PropertyChangingAnalysis.WillGenerateChanged(type);
+        if (name is "PropertyChanging" or "RaisePropertyChanging" or "OnPropertyChanging")
+            return PropertyChangingAnalysis.EmitsBindableBase(type)
+                || PropertyChangingAnalysis.FirstObservable(type, token) is not null;
+        if (name is "ErrorsChanged" or "HasErrors" or "GetErrors" or "ValidateProperty"
+            or "ValidateAllProperties" or "ClearAllErrors" or "ClearErrors")
+            return PropertyChangingAnalysis.WillGenerateValidator(type);
+        if (!name.StartsWith("On", StringComparison.Ordinal)
+            || !(name.EndsWith("Changed", StringComparison.Ordinal) || name.EndsWith("Changing", StringComparison.Ordinal)))
+            return false;
+
+        foreach (var member in type.GetMembers())
+        {
+            token.ThrowIfCancellationRequested();
+            if (member.IsImplicitlyDeclared || !member.HasAttributeWithFullyQualifiedMetadataName(PropertyChangingAnalysis.ObservableAttribute))
+                continue;
+            string? property = member switch
+            {
+                IFieldSymbol field when IsWritable(field) => NamingHelpers.GetPropertyNameFromField(field.Name),
+                IPropertySymbol p when !p.IsStatic => p.Name,
+                _ => null,
+            };
+            if (property is not null && (name == "On" + property + "Changed" || name == "On" + property + "Changing"))
+                return true;
+        }
+        return false;
+    }
 
     internal static bool CanImplementProperty(
         IPropertySymbol property, Compilation compilation, System.Threading.CancellationToken token) =>
         property.ContainingType.TypeKind == TypeKind.Class && IsPartial(property.ContainingType, token)
         && property.HasAttributeWithFullyQualifiedMetadataName(AttributeName)
+        && !BlocksHook(property.ContainingType, property.Name)
+        && !ConflictsWithGeneratedMember(property.ContainingType, property.Name, token)
         && property.DeclaringSyntaxReferences.Any(r => r.GetSyntax(token) is PropertyDeclarationSyntax syntax
             && syntax.Modifiers.Any(SyntaxKind.PartialKeyword)
             && UnsupportedShape(property, syntax, compilation.SupportsFieldKeyword(), out _) is null)
@@ -362,7 +410,7 @@ public sealed class ObservablePropertyGenerator : IIncrementalGenerator
             if (attr.AttributeClass?.ToDisplayString() != attributeName)
                 continue;
 
-            foreach (string name in attr.GetStringArguments())
+            foreach (string name in attr.GetStringArguments(token))
             {
                 if (!seen.Add(name))
                     continue;
@@ -651,18 +699,18 @@ public sealed class ObservablePropertyGenerator : IIncrementalGenerator
                 if (problem is not null)
                     return false;
             }
-            if (PropertyChangingAnalysis.BlocksGeneratedHelper(type, "SetProperty", compilation, valueType))
+            if (PropertyChangingAnalysis.BlocksGeneratedHelper(type, "SetProperty", compilation, token, valueType))
                 problem = "bool SetProperty<T>(ref T, T, Action, [string])";
             else if (member.HasAttributeWithFullyQualifiedMetadataName(NotifyPropertyChangedForAttributeName)
-                && PropertyChangingAnalysis.BlocksGeneratedHelper(type, "RaisePropertyChanged", compilation))
+                && PropertyChangingAnalysis.BlocksGeneratedHelper(type, "RaisePropertyChanged", compilation, token))
                 problem = "RaisePropertyChanged(string)";
         }
         else
         {
-            if (!PropertyChangingAnalysis.HasHelper(type, "SetProperty", compilation, valueType))
+            if (!PropertyChangingAnalysis.HasHelper(type, "SetProperty", compilation, token, valueType))
                 problem = "bool SetProperty<T>(ref T, T, Action, [string])";
             else if (member.HasAttributeWithFullyQualifiedMetadataName(NotifyPropertyChangedForAttributeName)
-                && !PropertyChangingAnalysis.HasHelper(type, "RaisePropertyChanged", compilation))
+                && !PropertyChangingAnalysis.HasHelper(type, "RaisePropertyChanged", compilation, token))
                 problem = "RaisePropertyChanged(string)";
         }
 
@@ -678,7 +726,8 @@ public sealed class ObservablePropertyGenerator : IIncrementalGenerator
         ISymbol member,
         Accessibility getterAccessibility,
         Compilation compilation,
-        ImmutableArray<DiagnosticInfo>.Builder diagnostics)
+        ImmutableArray<DiagnosticInfo>.Builder diagnostics,
+        System.Threading.CancellationToken token)
     {
         INamedTypeSymbol type = member.ContainingType;
         // The class-level switch is local to the declaring type (AttributeUsage.Inherited = false).
@@ -698,7 +747,7 @@ public sealed class ObservablePropertyGenerator : IIncrementalGenerator
         {
             if (PropertyChangingAnalysis.WillGenerateValidator(current))
             {
-                if (!PropertyChangingAnalysis.BlocksGeneratedHelper(type, "ValidateProperty", compilation))
+                if (!PropertyChangingAnalysis.BlocksGeneratedHelper(type, "ValidateProperty", compilation, token))
                     return true;
                 diagnostics.Add(DiagnosticInfo.Create(ObservableDiagnostics.IncompatibleHelper, member,
                     type.Name, "ValidateProperty(object, string)"));
@@ -707,7 +756,7 @@ public sealed class ObservablePropertyGenerator : IIncrementalGenerator
             if (current.HasFullyQualifiedMetadataName("Prism.SourceGenerators.BindableValidator")
                 || BindableValidatorMetadataExtractor.TypeHasBindableValidatorAttribute(current, compilation))
             {
-                if (PropertyChangingAnalysis.HasHelper(type, "ValidateProperty", compilation))
+                if (PropertyChangingAnalysis.HasHelper(type, "ValidateProperty", compilation, token))
                     return true;
 
                 diagnostics.Add(DiagnosticInfo.Create(ObservableDiagnostics.IncompatibleHelper, member,

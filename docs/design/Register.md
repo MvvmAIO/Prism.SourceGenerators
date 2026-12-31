@@ -46,3 +46,15 @@ public sealed class ScopeState { }
 
 - `RegistrationGeneratorTests.cs`、`UiRegressionTests.cs`
 - `tests/PrismContracts/verify.ps1` 用真实 Prism.Avalonia 8、DryIoc 和 Windows 上的 Prism.Wpf 9 验证注册与约束。
+
+## 位置、等值和失效范围
+
+每条注册先分为带位置的诊断输入和只含排序组、调用文本、检查文本、键的不可变 RegistrationCall。只有 Call 分支进入各自的 Collect。归并后以组、序号字符串稳定排序，用 EquatableArray 比较有序结果。重复键索引使用不可变集合和集合等值比较，哈希与枚举顺序无关。冲突诊断在原输入上关联这个索引。模块只投影程序集名称和是否存在导入注册。
+
+| 编辑 | 必须保持 | 必须更新 |
+| --- | --- | --- |
+| 同树加注释或无关树编辑 | Ordered、DuplicateKeys、Emit 为 Cached | 重复键位置随新树移动 |
+| 重命名或删除 | 仍有效的独立注册 | 模块文本，最后一项删除后消失 |
+| 出现重复键 | 仍提供空模块入口 | 每个冲突位置上的 PSG4004 |
+
+回归测试复用同一个 GeneratorDriver。源文本相等不足以证明缓存命中，需同时检查命名步骤和最终输出原因。

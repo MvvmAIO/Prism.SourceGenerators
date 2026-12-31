@@ -19,12 +19,27 @@ namespace Prism.SourceGenerators.Extensions;
 /// </summary>
 internal static class AttributeDataExtensions
 {
+    // Only for non-repeatable class attributes. Roslyn reports CS0579 on the
+    // other declarations. They must not submit the same source hint twice.
+    public static bool OwnsDeclaration(GeneratorAttributeSyntaxContext context, System.Threading.CancellationToken token)
+    {
+        var attributeType = context.Attributes[0].AttributeClass;
+        foreach (var attribute in context.TargetSymbol.GetAttributes())
+        {
+            token.ThrowIfCancellationRequested();
+            if (SymbolEqualityComparer.Default.Equals(attribute.AttributeClass, attributeType)
+                && attribute.ApplicationSyntaxReference is { } reference)
+                return reference.SyntaxTree == context.TargetNode.SyntaxTree && context.TargetNode.Span.Contains(reference.Span);
+        }
+        return false;
+    }
+
     // Older compilers may bind an expanded params argument to an error or a
     // primitive instead of an array while nameof refers to a generated member.
-    public static ImmutableArray<string> GetStringArguments(this AttributeData attribute)
+    public static ImmutableArray<string> GetStringArguments(this AttributeData attribute, System.Threading.CancellationToken token)
     {
         var names = ImmutableArray.CreateBuilder<string>();
-        var syntax = (attribute.ApplicationSyntaxReference?.GetSyntax() as AttributeSyntax)?.ArgumentList;
+        var syntax = (attribute.ApplicationSyntaxReference?.GetSyntax(token) as AttributeSyntax)?.ArgumentList;
         var args = attribute.ConstructorArguments;
         for (int i = 0; i < args.Length; i++)
         {
@@ -52,6 +67,7 @@ internal static class AttributeDataExtensions
 
         void Add(TypedConstant constant, int position)
         {
+            token.ThrowIfCancellationRequested();
             if (constant.Kind == TypedConstantKind.Primitive && constant.Value is string text)
             {
                 names.Add(text);

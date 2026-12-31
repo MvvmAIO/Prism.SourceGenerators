@@ -31,3 +31,7 @@
 ## 参考
 
 - `Prism.SourceGenerators.Integration.Tests/ObservableRegressionTests.cs`
+
+## 共享成员的所有权
+
+生成器和 PropertyChanging 伴随文件共享 BindableBaseMetadataExtractor 的声明选择。跨文件重复特性不再产生第二个相同 hint。合成的 SetProperty、事件、Raise 和 On 方法参与属性及命令命名检查。缺少 partial 的嵌套类型按文档合并修复，见 [Architecture](Architecture.md)。

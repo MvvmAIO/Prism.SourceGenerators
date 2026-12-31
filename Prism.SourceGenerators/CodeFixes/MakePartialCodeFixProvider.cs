@@ -38,7 +38,72 @@ public sealed class MakePartialCodeFixProvider : CodeFixProvider
     public override ImmutableArray<string> FixableDiagnosticIds { get; } =
         ImmutableArray.Create(PSG0001, PSG0002, PSG0003, PSG0004, PSG0005, PSG0007, PSG0008, "PSG0009");
 
-    public override FixAllProvider? GetFixAllProvider() => WellKnownFixAllProviders.BatchFixer;
+    private const string TypeKey = "AddPartial:Type";
+
+    public override FixAllProvider GetFixAllProvider() => PartialFixAll.Instance;
+
+    private sealed class PartialFixAll : FixAllProvider
+    {
+        internal static readonly PartialFixAll Instance = new();
+
+        public override Task<CodeAction?> GetFixAsync(FixAllContext context)
+        {
+            if (context.CodeActionEquivalenceKey != TypeKey)
+                return WellKnownFixAllProviders.BatchFixer.GetFixAsync(context);
+
+            return Task.FromResult<CodeAction?>(CodeAction.Create("Add 'partial' to types",
+                token => ApplyAsync(context.WithCancellationToken(token)), TypeKey));
+        }
+
+        private static async Task<Solution> ApplyAsync(FixAllContext context)
+        {
+            var solution = context.Solution;
+            if (context.Scope == FixAllScope.Document && context.Document is { } document)
+            {
+                var diagnostics = await context.GetDocumentDiagnosticsAsync(document).ConfigureAwait(false);
+                return await FixTypesAsync(solution, document, diagnostics, context.CancellationToken).ConfigureAwait(false);
+            }
+
+            // Group against the original snapshot. A tree from another project
+            // must never be passed to ReplaceSyntaxTree in this project.
+            foreach (var project in context.Solution.Projects)
+            {
+                if (project.Language != LanguageNames.CSharp ||
+                    (context.Scope != FixAllScope.Solution && project.Id != context.Project.Id))
+                    continue;
+
+                var diagnostics = await context.GetAllDiagnosticsAsync(project).ConfigureAwait(false);
+                foreach (var group in diagnostics.GroupBy(d => d.Location.SourceTree))
+                {
+                    context.CancellationToken.ThrowIfCancellationRequested();
+                    if (group.Key is { } tree && project.GetDocument(tree) is { } target)
+                        solution = await FixTypesAsync(solution, target, group, context.CancellationToken).ConfigureAwait(false);
+                }
+            }
+            return solution;
+        }
+
+        private static async Task<Solution> FixTypesAsync(Solution solution, Document document,
+            System.Collections.Generic.IEnumerable<Diagnostic> diagnostics, CancellationToken token)
+        {
+            var root = await document.GetSyntaxRootAsync(token).ConfigureAwait(false);
+            if (root is null)
+                return solution;
+
+            // Resolve every target on one snapshot before rewriting shared ancestors.
+            var types = new System.Collections.Generic.HashSet<TypeDeclarationSyntax>();
+            foreach (var diagnostic in diagnostics)
+            {
+                token.ThrowIfCancellationRequested();
+                if (diagnostic.Id is not (PSG0001 or PSG0002 or PSG0004 or PSG0005 or PSG0007 or PSG0008 or "PSG0009")
+                    || diagnostic.Location.SourceTree != root.SyntaxTree)
+                    continue;
+                var node = root.FindNode(diagnostic.Location.SourceSpan, getInnermostNodeForTie: true);
+                types.UnionWith(node.AncestorsAndSelf().OfType<TypeDeclarationSyntax>());
+            }
+            return types.Count == 0 ? solution : solution.WithDocumentSyntaxRoot(document.Id, RewriteTypes(root, types));
+        }
+    }
 
     public override async Task RegisterCodeFixesAsync(CodeFixContext context)
     {
@@ -76,7 +141,7 @@ public sealed class MakePartialCodeFixProvider : CodeFixProvider
                         CodeAction.Create(
                             title: $"Add 'partial' modifier to '{type.Identifier.Text}'",
                             createChangedDocument: ct => AddPartialToTypeAsync(context.Document, type, ct),
-                            equivalenceKey: "AddPartial:Type"),
+                            equivalenceKey: TypeKey),
                         diagnostic);
                     break;
                 }
@@ -148,16 +213,20 @@ public sealed class MakePartialCodeFixProvider : CodeFixProvider
             return document;
         }
 
-        var types = type.AncestorsAndSelf().OfType<TypeDeclarationSyntax>()
-            .Where(t => !HasPartialModifier(t.Modifiers));
-        SyntaxNode newRoot = root.ReplaceNodes(types, static (_, current) =>
+        return document.WithSyntaxRoot(RewriteTypes(root, type.AncestorsAndSelf().OfType<TypeDeclarationSyntax>()));
+    }
+
+    private static SyntaxNode RewriteTypes(SyntaxNode root,
+        System.Collections.Generic.IEnumerable<TypeDeclarationSyntax> types)
+    {
+        var missing = types.Where(t => !HasPartialModifier(t.Modifiers));
+        return root.ReplaceNodes(missing, static (_, current) =>
         {
             var modifiers = InsertPartialModifier(current.Modifiers, current.Keyword);
             if (current.Modifiers.Count == 0)
                 current = current.WithKeyword(current.Keyword.WithLeadingTrivia(default(SyntaxTriviaList)));
             return current.WithModifiers(modifiers).WithAdditionalAnnotations(Formatter.Annotation);
         });
-        return document.WithSyntaxRoot(newRoot);
     }
 
     private static async Task<Document> AddPartialToPropertyAsync(

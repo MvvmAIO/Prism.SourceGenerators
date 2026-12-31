@@ -2,7 +2,8 @@
   <PropertyGroup>
     <!-- Main package and its five embedded DLLs share the release identity.
          Preserve the normal assembly version when no external Version is supplied. -->
-    <PrismGeneratorPackageVersion>0.8.1</PrismGeneratorPackageVersion>
+    <!-- Direct packs must never impersonate a published release. CI supplies Version. -->
+    <PrismGeneratorPackageVersion>0.0.0-local</PrismGeneratorPackageVersion>
     <InformationalVersion Condition="'$(Version)' == '' and ('$(MSBuildProjectName)' == 'Prism.SourceGenerators.Core' or $(MSBuildProjectName.StartsWith('Prism.SourceGenerators.Roslyn')))">$(PrismGeneratorPackageVersion)</InformationalVersion>
     <!-- SimonCropp/Polyfill: keep one version across the repo (https://github.com/SimonCropp/Polyfill). -->
     <PolyfillVersion>12.2.0</PolyfillVersion>

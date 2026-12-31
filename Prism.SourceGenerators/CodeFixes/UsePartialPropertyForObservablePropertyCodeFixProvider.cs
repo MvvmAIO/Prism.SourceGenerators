@@ -55,7 +55,7 @@ public sealed class UsePartialPropertyForObservablePropertyCodeFixProvider : Cod
         var model = await document.GetSemanticModelAsync(token).ConfigureAwait(false);
         var variable = root?.FindToken(diagnostic.Location.SourceSpan.Start).Parent as VariableDeclaratorSyntax;
         if (variable == null || model?.GetDeclaredSymbol(variable, token) is not IFieldSymbol field ||
-            !UsePartialPropertyForObservablePropertyAnalyzer.CanConvert(model.Compilation, variable, field) ||
+            !UsePartialPropertyForObservablePropertyAnalyzer.CanConvert(model.Compilation, variable, field, token) ||
             field.GetAttributes().FirstOrDefault(a => a.AttributeClass?.ToDisplayString() == "Prism.SourceGenerators.ObservablePropertyAttribute") is not { } attribute)
             return null;
 

@@ -63,7 +63,7 @@ public sealed class PrismAttributeUsageAnalyzer : DiagnosticAnalyzer
             }
         }
 
-        if (IsPartialType(type))
+        if (IsPartialType(type, context.CancellationToken))
             return;
 
         if (HasAttribute(type, BindableBaseAttributeName))
@@ -129,7 +129,7 @@ public sealed class PrismAttributeUsageAnalyzer : DiagnosticAnalyzer
         if (context.Symbol is not IPropertySymbol property || !HasAttribute(property, ObservablePropertyAttributeName))
             return;
 
-        if (!IsPartialType(property.ContainingType))
+        if (!IsPartialType(property.ContainingType, context.CancellationToken))
             return;
 
         PropertyDeclarationSyntax? propertyDeclaration = property.DeclaringSyntaxReferences
@@ -150,10 +150,10 @@ public sealed class PrismAttributeUsageAnalyzer : DiagnosticAnalyzer
     private static bool HasAttribute(ISymbol symbol, string attributeName) =>
         symbol.GetAttributes().Any(attr => attr.AttributeClass?.ToDisplayString() == attributeName);
 
-    private static bool IsPartialType(INamedTypeSymbol type)
+    private static bool IsPartialType(INamedTypeSymbol type, System.Threading.CancellationToken token)
     {
         return type.DeclaringSyntaxReferences
-            .Select(reference => reference.GetSyntax())
+            .Select(reference => reference.GetSyntax(token))
             .OfType<TypeDeclarationSyntax>()
             .Any(syntax => syntax.Modifiers.Any(SyntaxKind.PartialKeyword));
     }

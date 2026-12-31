@@ -146,7 +146,7 @@ public partial class LightViewModel
 | PSG0009 | Error | Containing type must be partial |
 | PSG1001 | Error | Invalid `[DelegateCommand]` method signature |
 | PSG1002 | Error | Invalid `[AsyncDelegateCommand]` method signature |
-| PSG1003 | Error | Invalid or conflicting command name |
+| PSG1003 | Error | Invalid or conflicting command name (including notification members and change hooks) |
 | PSG1004 | Error | Invalid timeout or cancellation settings |
 | PSG1005 | Error | Synchronous command parameter is a non-nullable value type |
 | PSG1006 | Warning | An unconstrained synchronous command argument can be a non-nullable value type |
@@ -169,7 +169,7 @@ public partial class LightViewModel
 | PSG5002 | Error | Unsupported property shape or language version |
 | PSG5003 | Warning | Validation requires a public getter |
 | PSG5004 | Error | Incompatible notification or validation member |
-| PSG5005 | Error | Invalid or conflicting property name |
+| PSG5005 | Error | Invalid or conflicting property name (including notification members and change hooks) |
 | PSG5006 | Warning | Invalid dependent property |
 | PSG5007 | Warning | Attribute cannot be forwarded |
 | PSG6001 | Info | `[ObservableProperty]` → `partial` (C# 13+) |

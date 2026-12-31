@@ -29,7 +29,8 @@ public sealed class BindableBaseGenerator : IIncrementalGenerator
                 .ForAttributeWithMetadataName(
                     BindableBaseMetadataExtractor.BindableBaseAttributeMetadataName,
                     static (node, _) => node is ClassDeclarationSyntax || node.IsKind(SyntaxKind.RecordDeclaration),
-                    static (ctx, token) => BindableBaseMetadataExtractor.ExtractGenerationInfo(ctx, token));
+                    static (ctx, token) => BindableBaseMetadataExtractor.ExtractGenerationInfo(ctx, token))
+                .Track("Prism.BindableBase.Model");
 
         // Report diagnostics
         context.RegisterSourceOutput(

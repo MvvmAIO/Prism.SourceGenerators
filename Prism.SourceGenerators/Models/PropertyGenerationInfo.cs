@@ -19,4 +19,5 @@ internal sealed record PropertyGenerationInfo(
     EquatableArray<string> NotifyPropertyChangedFor,
     EquatableArray<string> NotifyCanExecuteChangedFor,
     EquatableArray<string> ForwardedAttributes,
-    bool NotifyDataErrorInfo) : IEquatable<PropertyGenerationInfo>;
+    bool NotifyDataErrorInfo,
+    bool IsDynamic) : IEquatable<PropertyGenerationInfo>;

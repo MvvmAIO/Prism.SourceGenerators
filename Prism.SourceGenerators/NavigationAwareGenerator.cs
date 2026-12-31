@@ -20,7 +20,8 @@ public sealed class NavigationAwareGenerator : IIncrementalGenerator
                 .ForAttributeWithMetadataName(
                     NavigationAwareMetadataExtractor.NavigationAwareAttributeMetadataName,
                     static (node, _) => node is ClassDeclarationSyntax or RecordDeclarationSyntax,
-                    static (ctx, token) => NavigationAwareMetadataExtractor.ExtractGenerationInfo(ctx, token));
+                    static (ctx, token) => NavigationAwareMetadataExtractor.ExtractGenerationInfo(ctx, token))
+                .Track("Prism.NavigationAware.Model");
 
         context.RegisterSourceOutput(
             classInfos.Where(static item => !item.Errors.IsEmpty),

@@ -22,7 +22,8 @@ public sealed class DialogServiceCommandGenerator : IIncrementalGenerator
                     {
                         Parent: ClassDeclarationSyntax or RecordDeclarationSyntax
                     },
-                    static (ctx, token) => DialogServiceCommandMetadataExtractor.ExtractShowDialogCommand(ctx, token));
+                    static (ctx, token) => DialogServiceCommandMetadataExtractor.ExtractShowDialogCommand(ctx, token))
+                .Track("Prism.DialogServiceCommand.Model");
 
         context.RegisterSourceOutput(
             showDialogCommands.Where(static item => !item.Errors.IsEmpty),

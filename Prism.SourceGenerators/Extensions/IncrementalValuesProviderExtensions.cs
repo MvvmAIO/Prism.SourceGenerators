@@ -46,6 +46,7 @@ internal static class IncrementalValuesProviderExtensions
 
             foreach ((TLeft, TRight) pair in item)
             {
+                token.ThrowIfCancellationRequested();
                 TKey key = keySelector(pair);
                 TElement element = elementSelector(pair);
 
@@ -66,6 +67,7 @@ internal static class IncrementalValuesProviderExtensions
 
             foreach (KeyValuePair<TKey, ImmutableArray<TElement>.Builder> entry in map)
             {
+                token.ThrowIfCancellationRequested();
                 result.Add((entry.Key, entry.Value.ToImmutable()));
             }
 
